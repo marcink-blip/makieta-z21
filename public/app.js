@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.8.1'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.8.2'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -894,44 +894,76 @@ function accConflicts() {
   }
   const bad = Object.entries(used).filter(([, n]) => n.length > 1);
   if (!bad.length) return '';
-  return `<div class="note warn">${ic('signal')} <b>Ten sam adres DCC używają różne akcesoria:</b> ${bad.map(([ad, n]) => `adres ${ad}: ${n.map(esc).join(', ')}`).join(' · ')}. Przełączenie jednego przestawi też drugie – zmień adres w tabeli wyżej.</div>`;
+  return `<div class="note warn">${ic('signal')} <b>Ten sam adres DCC używają różne akcesoria:</b> ${bad.map(([ad, n]) => `adres ${ad}: ${n.map(esc).join(', ')}`).join(' · ')}. Przełączenie jednego przestawi też drugie – zmień adres w odpowiedniej zakładce.</div>`;
+}
+
+const ACC_TABS = [
+  ['turnout', 'Zwrotnice', 'router', 'Zwrotnice i rozjazdy. Rozjazd angielski ma dwa adresy – oba widać tutaj jako osobne pozycje.'],
+  ['signal', 'Semafory', 'signal', 'Semafory: adres, odcinek, który zatrzymują, kierunek i obrazy sygnałowe dekodera Z21 Signal.'],
+  ['other', 'Inne', 'bulb', 'Dowolne odbiorniki na adresie akcesoriów: oświetlenie, rozprzęgacze, napędy.'],
+];
+
+function accRow(a, st) {
+  const p = 'accessories#' + a.id;
+  const used = L().tiles.filter((t) => t.acc === a.id).length;
+  const state = st.acc?.[a.id] || 0;
+  return `<tr>
+    <td><input type="text" value="${esc(a.name)}" data-path="${p}.name"></td>
+    <td><select data-path="${p}.type" data-re title="Zmiana typu przeniesie pozycję do innej zakładki">${[['turnout', 'Zwrotnica'], ['signal', 'Semafor'], ['other', 'Inne']].map(([k, n]) => `<option value="${k}" ${a.type === k ? 'selected' : ''}>${n}</option>`).join('')}</select></td>
+    <td><input type="number" min="1" max="2048" value="${a.address}" data-path="${p}.address" data-type="int"></td>
+    <td><label class="chk"><input type="checkbox" ${a.invert ? 'checked' : ''} data-path="${p}.invert"></label></td>
+    <td>${used ? used : '<span class="muted">nie</span>'}</td>
+    <td class="nowrap"><button class="btn sm ${state === 0 ? 'on' : ''}" data-act="acc-test" data-id="${a.id}" data-state="0">Poz. 1</button> <button class="btn sm ${state === 1 ? 'on' : ''}" data-act="acc-test" data-id="${a.id}" data-state="1">Poz. 2</button></td>
+    <td><button class="btn sm danger" data-act="acc-del" data-id="${a.id}">${ic('trash')}</button></td>
+  </tr>`;
+}
+
+function signalDetail(a, st) {
+  const p = 'accessories#' + a.id;
+  const used = L().tiles.filter((t) => t.acc === a.id).length;
+  const state = st.acc?.[a.id] || 0;
+  const asp = Array.isArray(a.aspects) ? a.aspects : [];
+  return `<section class="card">
+      <div class="card-h"><h2>${ic('signal')}${esc(a.name)}</h2><button class="btn sm danger" data-act="acc-del" data-id="${a.id}">${ic('trash')}Usuń</button></div>
+      <div class="row">
+        <label class="f">Nazwa<input type="text" value="${esc(a.name)}" data-path="${p}.name" data-re></label>
+        <label class="f">Typ<select data-path="${p}.type" data-re>${[['turnout', 'Zwrotnica'], ['signal', 'Semafor'], ['other', 'Inne']].map(([k, n]) => `<option value="${k}" ${a.type === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        <label class="f">Zatrzymuje na odcinku<select data-path="${p}.block" data-re>${blockOptions(a.block)}</select></label>
+        <label class="chk"><input type="checkbox" ${a.invert ? 'checked' : ''} data-path="${p}.invert"> odwróć</label>
+        <span class="muted small">Na planie: ${used ? used + '×' : 'nie'}</span>
+        ${asp.length ? '' : `<div class="f">Test<div class="row" style="gap:6px"><button class="btn sm ${state === 0 ? 'on' : ''}" data-act="acc-test" data-id="${a.id}" data-state="0">Stój</button><button class="btn sm ${state === 1 ? 'on' : ''}" data-act="acc-test" data-id="${a.id}" data-state="1">Wolna</button></div></div>`}
+      </div>
+    </section>
+    ${signalCard(a)}`;
 }
 
 function renderAcc() {
   const st = S.st || {};
-  const rows = L().accessories.map((a) => {
-    const p = 'accessories#' + a.id;
-    const used = L().tiles.filter((t) => t.acc === a.id).length;
-    const state = st.acc?.[a.id] || 0;
-    const lab = a.type === 'signal' ? ['Stój', 'Wolna'] : ['Poz. 1', 'Poz. 2'];
-    return `<tr>
-      <td><input type="text" value="${esc(a.name)}" data-path="${p}.name"></td>
-      <td><select data-path="${p}.type" data-re>${[['turnout', 'Zwrotnica'], ['signal', 'Semafor'], ['other', 'Inne']].map(([k, n]) => `<option value="${k}" ${a.type === k ? 'selected' : ''}>${n}</option>`).join('')}</select></td>
-      <td><input type="number" min="1" max="2048" value="${a.address}" data-path="${p}.address" data-type="int"></td>
-      <td><label class="chk"><input type="checkbox" ${a.invert ? 'checked' : ''} data-path="${p}.invert"></label></td>
-      <td>${a.type === 'signal' ? `<select data-path="${p}.block">${blockOptions(a.block)}</select>` : '<span class="muted">—</span>'}</td>
-      <td>${used ? used : '<span class="muted">nie</span>'}</td>
-      <td><button class="btn sm ${state === 0 ? 'on' : ''}" data-act="acc-test" data-id="${a.id}" data-state="0">${lab[0]}</button> <button class="btn sm ${state === 1 ? 'on' : ''}" data-act="acc-test" data-id="${a.id}" data-state="1">${lab[1]}</button></td>
-      <td><button class="btn sm danger" data-act="acc-del" data-id="${a.id}">${ic("trash")}Usuń</button></td>
-    </tr>`;
-  }).join('');
-  return `<div class="stack">
-    <section class="card">
-      <div class="card-h"><h2>Akcesoria (zwrotnice, semafory, inne)</h2><button class="btn pri" data-act="acc-add">${ic("plus")}Dodaj akcesorium</button></div>
-      <div class="tscroll"><table class="t"><thead><tr><th>Nazwa</th><th>Typ</th><th>Adres DCC</th><th>Odwróć</th><th>Zatrzymuje na odcinku</th><th>Na planie</th><th>Stan / test</th><th></th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="8" class="empty">Brak akcesoriów. Zwrotnice i semafory postawione na planie dodają się tutaj automatycznie.</td></tr>'}</tbody></table></div>
-    </section>
-    ${L().accessories.filter((a) => a.type === 'signal').map(signalCard).join('')}
-    ${accConflicts()}
-    <section class="card small">
-      <h3>Wskazówki</h3>
-      <ul>
-        <li>Adresy są takie same jak w aplikacji Z21 (od 1). Jeśli zwrotnica przestawia się odwrotnie niż na planie, zaznacz „Odwróć”.</li>
-        <li>Semafor powiązany z odcinkiem działa jak przycisk STOP: w pozycji „Stój” pociąg wjeżdżający na ten odcinek zostanie zatrzymany przed jego końcem.</li>
-        <li>Typ „Inne” służy do dowolnych odbiorników na adresie akcesoriów: oświetlenia, rozprzęgaczy, napędów.</li>
-      </ul>
-    </section>
-  </div>`;
+  if (!S.accTab) S.accTab = lsGet('accTab') || 'turnout';
+  const all = L().accessories;
+  const of = (k) => all.filter((a) => (a.type || 'other') === k);
+  const tabs = `<div class="subtabs">${ACC_TABS.map(([k, n, i]) => `<button class="${S.accTab === k ? 'on' : ''}" data-act="acc-tab" data-k="${k}">${ic(i)}${n}<span class="cnt">${of(k).length}</span></button>`).join('')}</div>`;
+  const [, title, , desc] = ACC_TABS.find((t) => t[0] === S.accTab) || ACC_TABS[0];
+  const list = of(S.accTab);
+  const addBtn = `<button class="btn pri" data-act="acc-add">${ic('plus')}${S.accTab === 'turnout' ? 'Dodaj zwrotnicę' : S.accTab === 'signal' ? 'Dodaj semafor' : 'Dodaj akcesorium'}</button>`;
+  let body;
+  if (S.accTab === 'signal') {
+    if (!list.find((x) => x.id === S.selSig)) S.selSig = list[0]?.id;
+    const side = masterList(list, S.selSig, 'sig-pick', (a) => {
+      const asp = a.aspects || [];
+      const cur = st.aspect?.[a.id];
+      const now = asp.length ? (asp[cur]?.name || '—') : ((st.acc?.[a.id] || 0) === 0 ? 'Stój' : 'Wolna');
+      const blk = blockById(a.block)?.name;
+      return { on: false, sub: `adr. ${a.address}${blk ? ' · ' + blk : ' · bez odcinka'} · ${now}` };
+    });
+    body = list.length ? `<div class="md">${side}<div class="stack">${list.filter((a) => a.id === S.selSig).map((a) => signalDetail(a, st)).join('')}</div></div>`
+      : '<div class="card empty small">Brak semaforów. Postaw semafor na planie albo kliknij „Dodaj semafor”.</div>';
+  } else {
+    body = `<section class="card"><div class="tscroll"><table class="t"><thead><tr><th>Nazwa</th><th>Typ</th><th>Adres DCC</th><th>Odwróć</th><th>Na planie</th><th>Stan / test</th><th></th></tr></thead>
+      <tbody>${list.map((a) => accRow(a, st)).join('') || `<tr><td colspan="7" class="empty">${S.accTab === 'turnout' ? 'Brak zwrotnic. Zwrotnice postawione na planie dodają się tutaj automatycznie.' : 'Brak pozycji.'}</td></tr>`}</tbody></table></div>
+      <p class="hint">Adresy są takie same jak w aplikacji Z21 (od 1). Jeśli zwrotnica przestawia się odwrotnie niż na planie, zaznacz „Odwróć”.</p></section>`;
+  }
+  return `<div class="stack">${tabs}${accConflicts()}${autoSection(title, desc, addBtn, body)}</div>`;
 }
 
 // ============================================================
@@ -1414,7 +1446,16 @@ const ACT = {
   },
   'asp-test': async (el) => { await saveNow(); cmd({ cmd: 'aspect', id: el.dataset.id, idx: Number(el.dataset.i) }); },
   'acc-test': (el) => cmd({ cmd: 'acc', id: el.dataset.id, state: Number(el.dataset.state) }),
-  'acc-add': () => { L().accessories.push({ id: uid('a'), name: `Akcesorium ${L().accessories.length + 1}`, type: 'other', address: nextAccAddr(), invert: false }); changed(true); },
+  'acc-tab': (el) => { S.accTab = el.dataset.k; lsSet('accTab', S.accTab); render(); },
+  'sig-pick': (el) => { S.selSig = el.dataset.id; render(); },
+  'acc-add': () => {
+    const type = S.accTab || 'turnout';
+    const n = L().accessories.filter((x) => x.type === type).length + 1;
+    const a = { id: uid('a'), name: `${type === 'turnout' ? 'Zwrotnica' : type === 'signal' ? 'Semafor' : 'Akcesorium'} ${n}`, type, address: nextAccAddr(), invert: false };
+    L().accessories.push(a);
+    if (type === 'signal') S.selSig = a.id;
+    changed(true);
+  },
   'acc-del': (el) => {
     const a = accById(el.dataset.id);
     if (!a || !confirm(`Usunąć „${a.name}”?`)) return;
