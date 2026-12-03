@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.8.0'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.8.1'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -961,7 +961,12 @@ function schedulesCard() {
   const st = S.st?.sched || {};
   const on = S.st ? S.st.scheduleOn !== false : L().settings.scheduleOn !== false;
   const scenOpts = (sel) => (L().scenarios || []).map((x) => `<option value="${x.id}" ${x.id === sel ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
-  const cards = list.map((sc) => {
+  if (!list.find((x) => x.id === S.selSched)) S.selSched = list[0]?.id;
+  const side = masterList(list, S.selSched, 'sched-pick', (sc) => {
+    const r = st[sc.id] || {};
+    return { on: r.running, err: r.error, sub: r.running ? `pozycja ${r.item + 1}: ${r.text || ''}` : `${schedTriggerText(sc)}${sc.enabled && r.next ? ' · ' + fmtNext(r.next) : ''}` };
+  });
+  const cards = list.filter((sc) => sc.id === S.selSched).map((sc) => {
     const p = 'schedules#' + sc.id;
     const r = st[sc.id] || {};
     const t = sc.trigger || { type: 'manual' };
@@ -990,11 +995,9 @@ function schedulesCard() {
       <div class="row"><button class="btn sm" data-act="sit-add" data-sc="${sc.id}">${ic('plus')}Dodaj scenariusz</button></div>
     </section>`;
   }).join('');
-  return `<div class="card-h" style="margin:4px 0 -4px"><h2>Harmonogram</h2>
-      <div class="row"><label class="chk"><input type="checkbox" ${on ? 'checked' : ''} data-act-change="sched-master"> harmonogram włączony</label>
-      <button class="btn pri" data-act="sched-add">${ic('plus')}Nowy harmonogram</button></div></div>
-    ${cards || `<div class="card empty small">Harmonogram uruchamia scenariusze jeden po drugim – ręcznie, o wybranej godzinie albo co kilka minut. Najpierw utwórz scenariusze niżej, potem kliknij „Nowy harmonogram”.</div>`}
-    <p class="hint" style="margin-top:-6px">Czerwony STOP zatrzymuje wszystko i wstrzymuje harmonogram – włącz go ponownie przełącznikiem „harmonogram włączony”.</p>`;
+  return autoSection('Harmonogram', 'Scenariusze uruchamiane po kolei – ręcznie, o godzinie albo co kilka minut. Czerwony STOP wstrzymuje harmonogram do ponownego włączenia.',
+    `<label class="chk"><input type="checkbox" ${on ? 'checked' : ''} data-act-change="sched-master"> harmonogram włączony</label><button class="btn pri" data-act="sched-add">${ic('plus')}Nowy harmonogram</button>`,
+    list.length ? `<div class="md">${side}<div>${cards}</div></div>` : `<div class="card empty small">Brak harmonogramów. Najpierw utwórz scenariusze, potem kliknij „Nowy harmonogram”.</div>`);
 }
 
 // ============================================================
@@ -1067,7 +1070,12 @@ function stepEditor(sc, s, i) {
 function scenariosCard() {
   const list = L().scenarios || [];
   const run = S.st?.scen || {};
-  const cards = list.map((sc) => {
+  if (!list.find((x) => x.id === S.selScen)) S.selScen = list[0]?.id;
+  const side = masterList(list, S.selScen, 'scen-pick', (sc) => {
+    const r = run[sc.id];
+    return { on: r && r.running, err: r && r.error, sub: r && r.running ? `krok ${r.step + 1}: ${r.text || ''}` : `${locoName(sc.loco)} · ${(sc.steps || []).length} kroków` };
+  });
+  const cards = list.filter((sc) => sc.id === S.selScen).map((sc) => {
     const p = 'scenarios#' + sc.id;
     const r = run[sc.id];
     const on = r && r.running;
@@ -1090,9 +1098,8 @@ function scenariosCard() {
       <div class="row"><button class="btn sm" data-act="step-add" data-sc="${sc.id}">${ic('plus')}Dodaj krok</button></div>
     </section>`;
   }).join('');
-  return `<div class="card-h" style="margin:4px 0 -4px"><h2>Scenariusze</h2><button class="btn pri" data-act="scen-add">${ic('plus')}Nowy scenariusz</button></div>
-    ${cards || `<div class="card empty small">Scenariusz to lista kroków wykonywanych po kolei, np.: ustaw trasę → jedź 40 km/h → zatrzymaj na torze 2 → postój 30 s → syrena → odjazd. Kliknij „Nowy scenariusz”.</div>`}
-    <p class="hint" style="margin-top:-6px">Podczas scenariusza nadal działają semafory, blokada odcinków i ograniczenia prędkości – krok „Jedź” czeka, aż droga będzie wolna. Krok „Ustaw trasę” czeka, aż trasę da się ustawić (także objazdem).</p>`;
+  return autoSection('Scenariusze', 'Lista kroków dla jednej lokomotywy: trasa → jazda → zatrzymanie → postój → odjazd. Semafory, blokada i ograniczenia działają dalej – krok „Jedź” czeka na wolną drogę.',
+    `<button class="btn pri" data-act="scen-add">${ic('plus')}Nowy scenariusz</button>`, list.length ? `<div class="md">${side}<div>${cards}</div></div>` : `<div class="card empty small">Brak scenariuszy. Kliknij „Nowy scenariusz” – dostaniesz przykład do przerobienia.</div>`);
 }
 
 function routesCard() {
@@ -1112,15 +1119,42 @@ function routesCard() {
       <td><label class="chk small" title="Gdy na drodze stoi inny pociąg, program poszuka wolnego objazdu z A do B"><input type="checkbox" ${r.noDetour ? '' : 'checked'} data-act-change="route-detour" data-id="${r.id}"> objazd</label></td>
       <td><button class="btn sm danger" data-act="route-del" data-id="${r.id}">${ic('trash')}</button></td></tr>`;
   }).join('');
-  return `<section class="card">
-    <div class="card-h"><h2>${ic('route')}Trasy (drogi przebiegu)</h2></div>
-    ${list.length ? `<div class="tscroll"><table class="t"><thead><tr><th>Nazwa</th><th>Semafor</th><th>Obraz</th><th>Zwrotnice</th><th>Zwolnij po dojeździe</th><th>Szukaj objazdu</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
-    <p class="hint">Nową trasę tworzysz na pulpicie: okno „Trasy” → „Nowa trasa”, potem klikasz tor początkowy i docelowy. Program sam wylicza ustawienie zwrotnic i obraz semafora (Hp2, gdy droga prowadzi przez rozjazd w bok).</p>
-  </section>`;
+  return autoSection('Trasy', 'Drogi przebiegu: ustawienie zwrotnic i semafora jednym kliknięciem. Nowe trasy tworzysz na pulpicie (okno „Trasy” → „Nowa trasa”, klik na tor początkowy i docelowy).',
+    `<button class="btn" data-act="tab" data-tab="panel">${ic('dashboard')}Utwórz na pulpicie</button>`,
+    list.length ? `<section class="card"><div class="tscroll"><table class="t"><thead><tr><th>Nazwa</th><th>Semafor</th><th>Obraz</th><th>Zwrotnice</th><th>Zwolnij po dojeździe</th><th>Szukaj objazdu</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>` : '<div class="card empty small">Brak tras.</div>');
 }
+
+// Lista po lewej (master) – wybór elementu do edycji po prawej
+function masterList(list, sel, act, info) {
+  return `<aside class="card mlist"><div class="list">${list.map((x) => {
+    const i = info(x);
+    return `<button class="${x.id === sel ? 'on' : ''}" data-act="${act}" data-id="${x.id}"><span class="dot ${i.on ? 'g' : i.err ? 'r' : ''}"></span><span class="nm"><b>${esc(x.name)}</b><small>${esc(i.sub || '')}</small></span></button>`;
+  }).join('')}</div></aside>`;
+}
+
+function autoSection(title, desc, actions, body) {
+  return `<div class="card-h asec"><div><h2>${title}</h2><p class="hint" style="margin:4px 0 0">${desc}</p></div><div class="row" style="align-items:center">${actions}</div></div>${body}`;
+}
+
+const AUTO_TABS = [
+  ['sched', 'Harmonogram', 'auto'],
+  ['scen', 'Scenariusze', 'list'],
+  ['routes', 'Trasy', 'route'],
+  ['shuttle', 'Wahadła', 'refresh'],
+  ['settings', 'Ustawienia', 'sliders'],
+];
 
 function renderAuto() {
   const s = L().settings;
+  if (!S.autoTab) S.autoTab = lsGet('autoTab') || 'sched';
+  const count = { sched: (L().schedules || []).length, scen: (L().scenarios || []).length, routes: (L().routes || []).length, shuttle: L().automations.length };
+  const running = {
+    sched: Object.values(S.st?.sched || {}).some((r) => r.running),
+    scen: Object.values(S.st?.scen || {}).some((r) => r.running),
+    routes: Object.keys(S.st?.routes || {}).length > 0,
+    shuttle: Object.values(S.st?.shuttles || {}).some((r) => r.running),
+  };
+  const tabs = `<div class="subtabs">${AUTO_TABS.map(([k, n, i]) => `<button class="${S.autoTab === k ? 'on' : ''}" data-act="auto-tab" data-k="${k}">${ic(i)}${n}${count[k] !== undefined ? `<span class="cnt">${count[k]}</span>` : ''}${running[k] ? '<span class="live"></span>' : ''}</button>`).join('')}</div>`;
   const cards = L().automations.map((a) => {
     const p = 'automations#' + a.id;
     const r = S.st?.shuttles?.[a.id];
@@ -1143,7 +1177,15 @@ function renderAuto() {
       ${running && r.departAt ? `<p class="hint">Odjazd za ${Math.max(0, Math.ceil((r.departAt - nowSrv()) / 1000))} s</p>` : ''}
     </section>`;
   }).join('');
-  return `<div class="stack">
+  let content = '';
+  if (S.autoTab === 'sched') content = schedulesCard();
+  else if (S.autoTab === 'scen') content = scenariosCard();
+  else if (S.autoTab === 'routes') content = routesCard();
+  else if (S.autoTab === 'shuttle') {
+    content = autoSection('Wahadła', 'Lokomotywa jeździ tam i z powrotem między dwoma odcinkami krańcowymi, z postojem na każdym z nich.', `<button class="btn pri" data-act="sh-add">${ic('plus')}Dodaj wahadło</button>`,
+      cards || '<div class="card empty small">Brak wahadeł.</div>');
+  } else {
+    content = autoSection('Ustawienia', 'Wspólne ustawienia zatrzymywania i bezpieczeństwa dla całej automatyki.', '', `<div class="stack">
     <section class="card">
       <div class="card-h"><h2>Ustawienia zatrzymywania</h2></div>
       <div class="row">
@@ -1158,12 +1200,9 @@ function renderAuto() {
         Jeśli w trakcie zmienisz prędkość, program przeliczy moment hamowania. Jeśli pociąg wjedzie na następny odcinek przed zatrzymaniem, dostanie natychmiastowy STOP.
       </div>
     </section>
-    ${schedulesCard()}
-    ${scenariosCard()}
-    ${routesCard()}
-    <div class="card-h" style="margin:4px 0 -4px"><h2>Wahadła (jazda tam i z powrotem)</h2><button class="btn pri" data-act="sh-add">${ic("plus")}Dodaj wahadło</button></div>
-    ${cards || '<div class="card empty">Brak automatyk. Wahadło jeździ lokomotywą między dwoma odcinkami krańcowymi z postojem na każdym z nich.</div>'}
-  </div>`;
+    </div>`);
+  }
+  return `<div class="stack">${tabs}${content}</div>`;
 }
 
 // ============================================================
@@ -1391,10 +1430,14 @@ const ACT = {
     L().routes = (L().routes || []).filter((r) => r.id !== el.dataset.id);
     changed(true);
   },
+  'auto-tab': (el) => { S.autoTab = el.dataset.k; lsSet('autoTab', S.autoTab); render(); },
+  'scen-pick': (el) => { S.selScen = el.dataset.id; render(); },
+  'sched-pick': (el) => { S.selSched = el.dataset.id; render(); },
   'sched-add': () => {
     L().schedules = L().schedules || [];
     const scs = L().scenarios || [];
-    L().schedules.push({ id: 'h' + Date.now().toString(36), name: `Harmonogram ${L().schedules.length + 1}`, enabled: false, repeat: false, trigger: { type: 'manual' }, items: scs.slice(0, 2).map((x) => ({ scen: x.id, pauseSec: 30 })) });
+    S.selSched = 'h' + Date.now().toString(36);
+    L().schedules.push({ id: S.selSched, name: `Harmonogram ${L().schedules.length + 1}`, enabled: false, repeat: false, trigger: { type: 'manual' }, items: scs.slice(0, 2).map((x) => ({ scen: x.id, pauseSec: 30 })) });
     changed(true);
   },
   'sched-del': async (el) => {
@@ -1427,8 +1470,9 @@ const ACT = {
   'scen-add': () => {
     L().scenarios = L().scenarios || [];
     const b = L().blocks;
+    S.selScen = 's' + Date.now().toString(36);
     L().scenarios.push({
-      id: 's' + Date.now().toString(36), name: `Scenariusz ${L().scenarios.length + 1}`, loco: L().locos[0]?.address, loop: false,
+      id: S.selScen, name: `Scenariusz ${L().scenarios.length + 1}`, loco: L().locos[0]?.address, loop: false,
       steps: [
         { type: 'drive', kmh: 40, dir: 'fwd' },
         { type: 'stopAt', block: b[0]?.id || '' },
