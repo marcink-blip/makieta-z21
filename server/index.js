@@ -10,7 +10,7 @@ const store = require('./store');
 const { Engine } = require('./engine');
 
 const PORT = Number(process.env.PORT) || 8080;
-const VERSION = '0.8.5'; // musi się zgadzać z APP_VERSION w public/app.js
+const VERSION = '0.8.6'; // musi się zgadzać z APP_VERSION w public/app.js
 const ROOT = path.join(__dirname, '..');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon' };
 
@@ -79,6 +79,7 @@ function sse(event, data) {
 }
 engine.on('state', (s) => sse('state', s));
 engine.on('patch', (p) => sse('patch', p));
+engine.on('layout', (p) => sse('layout', p));
 setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 15000);
 
 function json(res, code, obj) {
@@ -124,8 +125,9 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/layout' && req.method === 'PUT') {
       const body = await readBody(req);
       if (!body || !Array.isArray(body.tiles) || !Array.isArray(body.blocks)) return json(res, 400, { error: 'Niepoprawny projekt' });
-      engine.setLayout(body);
-      return json(res, 200, { ok: true });
+      try { engine.setLayout(body, { by: req.headers['x-client'] || null }); }
+      catch (e) { if (e.code === 409) return json(res, 409, { error: e.message, layout: engine.layout }); throw e; }
+      return json(res, 200, { ok: true, rev: engine.layout._rev });
     }
     if (p === '/api/demo' && req.method === 'GET') return json(res, 200, store.normalize(store.demoLayout()));
     if (p === '/api/state') return json(res, 200, engine.snapshot());
@@ -140,6 +142,14 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const out = await engine.command(body);
       return json(res, 200, out || {});
+    }
+    if (p === '/api/backups' && req.method === 'GET') return json(res, 200, store.listBackups());
+    if (p === '/api/backups/restore' && req.method === 'POST') {
+      const body = await readBody(req);
+      const l = store.readBackup(body.file);
+      store.backupNow('przed-przywroceniem');
+      engine.setLayout(l, { force: true });
+      return json(res, 200, { ok: true, rev: engine.layout._rev });
     }
     if (p === '/api/version') return json(res, 200, { version: VERSION });
     if (p === '/api/update/check') return json(res, 200, await updateCheck());

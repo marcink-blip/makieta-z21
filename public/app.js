@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.8.5'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.8.6'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -57,12 +57,40 @@ function changed(rerender) {
   saveTimer = setTimeout(saveNow, 500);
   if (rerender) render();
 }
+// Identyfikator tej karty przeglądarki – serwer odsyła go przy zmianie projektu,
+// żeby inne otwarte karty wiedziały, że mają nieaktualną kopię.
+const CLIENT_ID = Math.random().toString(36).slice(2, 10);
+let saving = null;
 async function saveNow() {
   clearTimeout(saveTimer);
+  if (saving) { await saving; if (!S.dirty) return; } // zapisy po kolei – inaczej drugi miałby starą wersję
   if (!S.dirty) return;
   S.dirty = false;
-  try { await api('/api/layout', S.layout, 'PUT'); }
-  catch (e) { S.dirty = true; toast('Nie zapisano: ' + e.message, 'err'); }
+  saving = (async () => {
+    try {
+      const r = await fetch('/api/layout', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Client': CLIENT_ID }, body: JSON.stringify(S.layout) });
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 409 && j.layout) {
+        S.layout = j.layout;
+        S.dirty = false;
+        toast('Projekt był zmieniony w innej karcie lub oknie – wczytano aktualną wersję. Ostatnia zmiana z tej karty nie została zapisana, powtórz ją.', 'err');
+        render();
+        return;
+      }
+      if (!r.ok) throw new Error(j.error || 'Błąd ' + r.status);
+      if (j.rev) S.layout._rev = j.rev;
+    } catch (e) { S.dirty = true; toast('Nie zapisano: ' + e.message, 'err'); }
+  })();
+  try { await saving; } finally { saving = null; }
+}
+
+// Inna karta zapisała projekt – pobierz świeżą kopię (chyba że tu są niezapisane zmiany)
+async function reloadLayout() {
+  if (S.dirty || saving) return;
+  try {
+    S.layout = await api('/api/layout');
+    if (S.tab === 'panel' || S.tab === 'plan') render(); else softRender();
+  } catch (_) { /* spróbujemy przy następnym zdarzeniu */ }
 }
 
 function toast(msg, kind = 'info') {
@@ -1299,6 +1327,11 @@ function renderCentral() {
       <div id="updBox" class="small">${updHTML()}</div>
     </section>
     <section class="card">
+      <div class="card-h"><h2>${ic('layers')}Kopie zapasowe projektu</h2><button class="btn" data-act="bk-load">${ic('refresh')}${S.backups ? 'Odśwież listę' : 'Pokaż kopie'}</button></div>
+      <p class="hint" style="margin-top:0">Program co kilka minut pracy zapisuje kopię całego projektu: plan, odcinki, lokomotywy, akcesoria, trasy, scenariusze i harmonogramy. Jeśli coś zniknęło, wybierz kopię sprzed tej chwili i kliknij „Przywróć”. Obecny stan też zostanie zachowany jako kopia.</p>
+      ${S.backups ? backupsHTML() : ''}
+    </section>
+    <section class="card">
       <div class="card-h"><h2>Stan centralki</h2>
         <div class="row"><button class="btn ok" data-act="power-set" data-on="1">Włącz zasilanie toru</button><button class="btn" data-act="power-set" data-on="0">Wyłącz</button></div></div>
       <div class="stat">
@@ -1370,6 +1403,7 @@ const ACT = {
     if (!confirm('Zastąpić cały projekt (plan, odcinki, lokomotywy, akcesoria) przykładem?')) return;
     const demo = await api('/api/demo');
     demo.settings = { ...demo.settings, mode: L().settings.mode, host: L().settings.host, port: L().settings.port };
+    demo._rev = L()._rev;
     S.layout = demo;
     S.ed.sel = null;
     changed(true);
@@ -1415,6 +1449,21 @@ const ACT = {
     toast(`Wczytano ${Object.keys(pr.fnNames).length} funkcji (${pr.steps} stopni prędkości)`, 'ok');
   },
   'upd-check': () => checkUpdates(false),
+  'bk-load': async () => { await saveNow(); try { S.backups = await api('/api/backups'); } catch (e) { toast(e.message, 'err'); } render(); },
+  'bk-all': () => { S.bkAll = true; render(); },
+  'bk-restore': async (el) => {
+    const b = (S.backups || []).find((x) => x.file === el.dataset.f);
+    if (!b || !confirm(`Przywrócić projekt z kopii (${new Date(b.time).toLocaleString('pl-PL')})?\n\nZmiany zrobione po tej chwili zostaną zastąpione – ale obecny stan zostanie zapisany jako kopia, więc da się to cofnąć.`)) return;
+    await saveNow();
+    try {
+      await api('/api/backups/restore', { file: b.file });
+      S.layout = await api('/api/layout');
+      S.dirty = false;
+      S.backups = await api('/api/backups');
+      toast('Przywrócono projekt z kopii', 'ok');
+      render();
+    } catch (e) { toast('Nie przywrócono: ' + e.message, 'err'); }
+  },
   'upd-run': () => runUpdate(),
   'photo-del': async (el) => {
     const l = L().locos.find((x) => x.id === el.dataset.id);
@@ -1666,6 +1715,11 @@ function connectEvents() {
     S.clockOff = S.st.t - Date.now();
     onState();
   });
+  es.addEventListener('layout', (e) => {
+    const p = JSON.parse(e.data);
+    if (p.by === CLIENT_ID || Number(p.rev) === Number(S.layout._rev)) return;
+    reloadLayout();
+  });
   es.addEventListener('patch', (e) => {
     const p = JSON.parse(e.data);
     if (p.kind === 'settings') S.layout.settings[p.field] = p.value;
@@ -1696,7 +1750,7 @@ function connectEvents() {
     if (S.tab === 'panel' && S.st) for (const el of $$('.thr')) updThr(el);
   }, 250);
   window.addEventListener('beforeunload', () => {
-    if (S.dirty) fetch('/api/layout', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(S.layout), keepalive: true });
+    if (S.dirty) fetch('/api/layout', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Client': CLIENT_ID }, body: JSON.stringify(S.layout), keepalive: true });
   });
 })();
 
@@ -1856,6 +1910,26 @@ async function checkUpdates(silent) {
   if (!silent && S.upd.behind) toast('Dostępna jest nowa wersja aplikacji – zakładka Centralka', 'ok');
   return S.upd;
 }
+function backupsHTML() {
+  const list = S.backups || [];
+  if (!list.length) return '<div class="empty small">Brak kopii – powstają automatycznie podczas pracy.</div>';
+  const cur = L();
+  const curSig = cur.accessories.filter((a) => a.type === 'signal').length;
+  const fmtT = (ms) => new Date(ms).toLocaleString('pl-PL', { weekday: 'short', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const diff = (n, c) => n !== c ? ` <b style="color:var(--yellow)">(teraz ${c})</b>` : '';
+  return `<div class="tscroll"><table class="t"><thead><tr><th>Kiedy</th><th>Tory</th><th>Lok.</th><th>Zwrotnice</th><th>Semafory</th><th>Trasy</th><th>Scenariusze</th><th>Harmonogramy</th><th></th></tr></thead><tbody>
+    ${list.slice(0, S.bkAll ? 200 : 25).map((b) => { const x = b.sum; return `<tr>
+      <td class="nowrap">${fmtT(b.time)}${b.file.includes('przed-przywroceniem') ? '<div class="muted small">przed przywróceniem</div>' : ''}</td>
+      ${x ? `<td>${x.tiles}</td><td>${x.locos}</td><td>${x.turnouts}</td>
+      <td title="${esc(x.signalNames.join(', '))}">${x.signals}${diff(x.signals, curSig)}</td>
+      <td>${x.routes}</td><td>${x.scenarios}</td>
+      <td title="${esc(x.scheduleNames.join(', '))}">${x.schedules}${diff(x.schedules, (cur.schedules || []).length)}</td>
+      <td><button class="btn sm" data-act="bk-restore" data-f="${esc(b.file)}">${ic('download')}Przywróć</button></td>` : '<td colspan="8" class="muted">plik uszkodzony</td>'}</tr>`; }).join('')}
+  </tbody></table></div>
+  ${list.length > 25 && !S.bkAll ? `<button class="btn sm" data-act="bk-all">Pokaż wszystkie (${list.length})</button>` : ''}
+  <p class="hint">Żółta liczba = inna niż teraz. Najedź na liczbę semaforów lub harmonogramów, żeby zobaczyć ich nazwy.</p>`;
+}
+
 async function runUpdate() {
   S.upd = { busy: true };
   drawUpd();

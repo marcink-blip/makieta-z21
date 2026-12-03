@@ -40,7 +40,15 @@ class Engine extends EventEmitter {
   }
 
   // ======================= konfiguracja =======================
-  setLayout(newLayout) {
+  setLayout(newLayout, opts = {}) {
+    // ochrona przed nadpisaniem: zapis musi bazować na aktualnej wersji projektu
+    // (np. stara karta przeglądarki nie może skasować zmian zrobionych w innej)
+    if (!opts.force && Number(newLayout._rev) !== Number(this.layout._rev)) {
+      const e = new Error('Projekt został w międzyczasie zmieniony w innym oknie');
+      e.code = 409;
+      throw e;
+    }
+    newLayout._rev = (Number(this.layout._rev) || 1) + 1;
     const a = this.layout.settings;
     const b = newLayout.settings;
     const connChanged = a.mode !== b.mode || a.host !== b.host || Number(a.port) !== Number(b.port);
@@ -50,6 +58,7 @@ class Engine extends EventEmitter {
     this._applyAccSettings();
     if (connChanged) this.applyConnection();
     else if (this.z21.online) this._subscribeAll();
+    this.emit('layout', { rev: this.layout._rev, by: opts.by || null });
     this.emitState();
   }
 

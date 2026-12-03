@@ -57,6 +57,7 @@ function demoLayout() {
 
 function normalize(l) {
   l.version = 1;
+  l._rev = Number(l._rev) || 1;
   l.settings = Object.assign({ mode: 'sim', host: '', port: 21105, gridW: 30, gridH: 18, stopMargin: 10, latencyMs: 150 }, l.settings || {});
   for (const k of ['tiles', 'blocks', 'locos', 'accessories', 'automations', 'routes', 'scenarios', 'schedules']) if (!Array.isArray(l[k])) l[k] = [];
   for (const lo of l.locos) {
@@ -81,19 +82,45 @@ function load() {
 }
 
 let lastBackup = 0;
+function backupNow(tag) {
+  if (!fs.existsSync(FILE)) return;
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  fs.copyFileSync(FILE, path.join(BACKUP_DIR, `layout-${stamp}${tag ? '-' + tag : ''}.json`));
+  lastBackup = Date.now();
+  const files = fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.json')).sort();
+  for (const f of files.slice(0, Math.max(0, files.length - 200))) fs.unlinkSync(path.join(BACKUP_DIR, f));
+}
+
+// Lista kopii zapasowych z krótkim opisem zawartości (żeby łatwo znaleźć właściwą)
+function listBackups() {
+  if (!fs.existsSync(BACKUP_DIR)) return [];
+  return fs.readdirSync(BACKUP_DIR).filter((f) => /^layout-.*\.json$/.test(f)).sort().reverse().map((f) => {
+    const full = path.join(BACKUP_DIR, f);
+    const st = fs.statSync(full);
+    let sum = null;
+    try {
+      const l = JSON.parse(fs.readFileSync(full, 'utf8'));
+      const acc = l.accessories || [];
+      sum = { tiles: (l.tiles || []).length, blocks: (l.blocks || []).length, locos: (l.locos || []).length, turnouts: acc.filter((a) => a.type === 'turnout').length,
+        signals: acc.filter((a) => a.type === 'signal').length, routes: (l.routes || []).length, scenarios: (l.scenarios || []).length, schedules: (l.schedules || []).length,
+        signalNames: acc.filter((a) => a.type === 'signal').map((a) => a.name), scheduleNames: (l.schedules || []).map((x) => x.name) };
+    } catch (_) { /* uszkodzony plik */ }
+    return { file: f, time: st.mtimeMs, size: st.size, sum };
+  });
+}
+function readBackup(file) {
+  const f = path.basename(String(file || ''));
+  if (!/^layout-.*\.json$/.test(f)) throw new Error('Niepoprawna nazwa kopii');
+  return normalize(JSON.parse(fs.readFileSync(path.join(BACKUP_DIR, f), 'utf8')));
+}
+
 function save(layout) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (fs.existsSync(FILE) && Date.now() - lastBackup > 5 * 60 * 1000) {
-    fs.mkdirSync(BACKUP_DIR, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    fs.copyFileSync(FILE, path.join(BACKUP_DIR, `layout-${stamp}.json`));
-    lastBackup = Date.now();
-    const files = fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.json')).sort();
-    for (const f of files.slice(0, Math.max(0, files.length - 30))) fs.unlinkSync(path.join(BACKUP_DIR, f));
-  }
+  if (fs.existsSync(FILE) && Date.now() - lastBackup > 5 * 60 * 1000) backupNow();
   const tmp = FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(layout, null, 2));
   fs.renameSync(tmp, FILE);
 }
 
-module.exports = { load, save, normalize, demoLayout };
+module.exports = { load, save, normalize, demoLayout, backupNow, listBackups, readBackup };
