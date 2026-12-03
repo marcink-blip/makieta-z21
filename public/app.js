@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.8.3'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.8.4'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -875,28 +875,29 @@ function signalCard(a) {
   const p = 'accessories#' + a.id;
   const asp = Array.isArray(a.aspects) ? a.aspects : [];
   const cur = S.st?.aspect?.[a.id];
-  const rows = asp.map((x, i) => `<tr>
-      <td><input type="text" value="${esc(x.name)}" data-path="${p}.aspects.${i}.name" title="${esc(x.name)}" style="min-width:260px"></td>
-      <td><input type="number" min="1" max="2048" value="${x.cmds?.[0]?.addr ?? ''}" data-path="${p}.aspects.${i}.cmds.0.addr" data-type="int"></td>
-      <td><select data-path="${p}.aspects.${i}.cmds.0.out" data-type="int"><option value="0" ${!Number(x.cmds?.[0]?.out) ? 'selected' : ''}>1 – czerwony</option><option value="1" ${Number(x.cmds?.[0]?.out) ? 'selected' : ''}>2 – zielony</option></select></td>
-      <td><select data-path="${p}.aspects.${i}.look" data-re title="Jak ten obraz ma wyglądać na planie – ustaw tak, jak świeci semafor na makiecie">${[['', 'automatycznie'], ['stop', 'czerwone'], ['go', 'zielone'], ['slow', 'zielone + pomarańczowe'], ['warn', 'pomarańczowe (następny stój)'], ['shunt', 'czerwone + białe'], ['off', 'zgaszony']].map(([k, n]) => `<option value="${k}" ${(x.look || '') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></td>
-      <td><input type="number" min="0" max="300" step="5" value="${x.limitKmh ?? ''}" placeholder="—" data-path="${p}.aspects.${i}.limitKmh" data-type="num" title="Maksymalna prędkość w skali przy tym obrazie (puste = bez ograniczenia)" style="width:76px"></td>
-      <td><label class="chk small"><input type="checkbox" ${Number(a.stopAspect ?? 0) === i ? 'checked' : ''} data-act-change="asp-role" data-id="${a.id}" data-role="stopAspect" data-i="${i}"> STOP</label></td>
-      <td><label class="chk small"><input type="checkbox" ${Number(a.goAspect ?? 1) === i ? 'checked' : ''} data-act-change="asp-role" data-id="${a.id}" data-role="goAspect" data-i="${i}"> jazda</label></td>
-      <td><button class="btn sm ${cur === i ? 'on' : ''}" data-act="asp-test" data-id="${a.id}" data-i="${i}">${ic('play')}Ustaw</button></td>
-      <td><button class="btn sm danger" data-act="asp-del" data-id="${a.id}" data-i="${i}">${ic('x')}</button></td></tr>`).join('');
+  const LOOKS = [['', 'automatycznie'], ['stop', 'czerwone'], ['go', 'zielone'], ['slow', 'zielone + pomarańczowe'], ['warn', 'pomarańczowe'], ['shunt', 'czerwone + białe'], ['off', 'zgaszony']];
+  const stopI = Number(a.stopAspect ?? 0), goI = Number(a.goAspect ?? 1);
+  const rows = asp.map((x, i) => `<div class="asprow ${cur === i ? 'cur' : ''}">
+      <label class="ac nm"><span>Obraz</span><input type="text" value="${esc(x.name)}" data-path="${p}.aspects.${i}.name" title="${esc(x.name)}" aria-label="Obraz"></label>
+      <label class="ac ad"><span>Adres</span><input type="number" min="1" max="2048" value="${x.cmds?.[0]?.addr ?? ''}" data-path="${p}.aspects.${i}.cmds.0.addr" data-type="int" aria-label="Adres"></label>
+      <label class="ac out"><span>Wyjście</span><select data-path="${p}.aspects.${i}.cmds.0.out" data-type="int" aria-label="Wyjście"><option value="0" ${!Number(x.cmds?.[0]?.out) ? 'selected' : ''}>1 – czerw.</option><option value="1" ${Number(x.cmds?.[0]?.out) ? 'selected' : ''}>2 – ziel.</option></select></label>
+      <label class="ac look"><span>Na planie</span><select data-path="${p}.aspects.${i}.look" data-re aria-label="Na planie" title="Jak ten obraz ma wyglądać na planie">${LOOKS.map(([k, n]) => `<option value="${k}" ${(x.look || '') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label class="ac lim"><span>km/h</span><input type="number" min="0" max="300" step="5" value="${x.limitKmh ?? ''}" placeholder="—" data-path="${p}.aspects.${i}.limitKmh" data-type="num" aria-label="Ograniczenie km/h" title="Maksymalna prędkość w skali przy tym obrazie (puste = bez ograniczenia)"></label>
+      <label class="ac role"><span>Rola</span><select data-act-change="asp-role-sel" data-id="${a.id}" data-i="${i}" aria-label="Rola" class="${stopI === i ? 'r-stop' : goI === i ? 'r-go' : ''}"><option value="">—</option><option value="stopAspect" ${stopI === i ? 'selected' : ''}>STOP</option><option value="goAspect" ${goI === i && stopI !== i ? 'selected' : ''}>jazda</option></select></label>
+      <div class="ac test"><button class="btn sm ${cur === i ? 'on' : ''}" data-act="asp-test" data-id="${a.id}" data-i="${i}" title="Wyślij ten obraz na semafor">${ic('play')}Ustaw</button></div>
+      <div class="ac del"><button class="wb" data-act="asp-del" data-id="${a.id}" data-i="${i}" title="Usuń obraz">${ic('x')}</button></div></div>`).join('');
   return `<section class="card">
     <div class="card-h"><h2>${ic('signal')}${esc(a.name)} – obrazy sygnałowe</h2></div>
     <div class="row">
       ${a.block ? `<label class="f">Zatrzymuje pociągi${stopDirSelect(p + '.stopDir', a.block, a.stopDir)}</label>
         ${(() => { const sd = signalSideFromPlan(a); return sd && sd !== (a.stopDir || 'both') ? `<button class="btn" data-act="sig-dir-plan" data-id="${a.id}" data-side="${sd}" title="Semafor stoi na planie po tej stronie odcinka">Wg planu: ${esc(dirLabel(a.block, sd))}</button>` : ''; })()}` : ''}
-      <label class="f">Szablon<select data-ui="sigTpl" data-re>${sigTplOptions(S.sigTpl || 'db_ausfahr')}</select></label>
+      <label class="f">Szablon<select data-ui="sigTpl" data-re style="width:420px;max-width:calc(100vw - 80px)">${sigTplOptions(S.sigTpl || 'db_ausfahr')}</select></label>
       <label class="f">Adres bazowy (z aplikacji Z21)<input type="number" min="1" max="2048" value="${a.address}" data-path="${p}.address" data-type="int"></label>
       <button class="btn pri" data-act="asp-tpl" data-id="${a.id}">${ic('download')}Wczytaj szablon</button>
       <span class="muted small" style="align-self:center">${(() => { const t = SIGNAL_TEMPLATES[S.sigTpl || 'db_ausfahr']; const A = Number(a.address) || 1; return t ? `zajmie adres${t.span > 1 ? 'y ' + A + '–' + (A + t.span - 1) : ' ' + A}` : ''; })()}</span>
       ${asp.length ? `<button class="btn danger" data-act="asp-clear" data-id="${a.id}">Zwykły semafor (bez obrazów)</button>` : ''}
     </div>
-    ${asp.length ? `<div class="tscroll" style="margin-top:14px"><table class="t"><thead><tr><th>Obraz</th><th>Adres</th><th>Wyjście</th><th>Na planie</th><th>Ogranicz. km/h</th><th>Używany jako</th><th></th><th>Test</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${asp.length ? `<div class="asplist"><div class="asprow head"><span>Obraz</span><span>Adres</span><span>Wyjście</span><span>Na planie</span><span>km/h</span><span>Rola</span><span>Test</span><span></span></div>${rows}</div>
       <div class="row"><button class="btn sm" data-act="asp-add" data-id="${a.id}">${ic('plus')}Dodaj obraz</button></div>
       <p class="hint">Kliknij „Ustaw” przy każdym obrazie i sprawdź na makiecie, czy semafor pokazuje to, co w nazwie. Jeśli nie – popraw adres lub wyjście tak, jak w konfiguracji sygnału w aplikacji Z21.
       Obraz oznaczony „STOP” program wysyła, gdy zatrzymuje pociągi na odcinku; obraz „jazda” – gdy zwalnia drogę.
@@ -1602,6 +1603,7 @@ const ACTC = {
   'sched-master': (el) => cmd({ cmd: 'sched_master', on: el.checked }),
   'step-type': (el) => { const sc = L().scenarios.find((x) => x.id === el.dataset.sc); sc.steps[Number(el.dataset.i)] = { type: el.value, ...stepDefaults(el.value) }; changed(true); },
   'route-detour': (el) => { const r = (L().routes || []).find((x) => x.id === el.dataset.id); if (r) { if (el.checked) delete r.noDetour; else r.noDetour = true; changed(false); } },
+  'asp-role-sel': (el) => { const a = accById(el.dataset.id); if (!a) return; if (el.value) a[el.value] = Number(el.dataset.i); changed(true); },
   'asp-role': (el) => { const a = accById(el.dataset.id); if (!a) return; a[el.dataset.role] = Number(el.dataset.i); changed(true); },
   'sensor-pick': (el) => {
     const b = blockById(el.dataset.id);

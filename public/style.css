@@ -538,7 +538,27 @@ kbd { display: inline-block; min-width: 20px; text-align: center; background: va
 .mlist .list button { align-items: center; gap: 10px; }
 .mlist .nm small { display: block; }
 .mlist .list button.on .nm small { color: #cfe0ff; }
-@media (max-width: 900px) { .md { grid-template-columns: 1fr; } .mlist { position: static; } }
+@media (max-width: 900px) { .md { grid-template-columns: minmax(0, 1fr); } .mlist { position: static; } }
 @media (max-width: 700px) { .subtabs { flex-wrap: wrap; } .subtabs button { flex: 1 1 calc(50% - 4px); justify-content: center; padding: 0 10px; } .asec { flex-direction: column; align-items: stretch; } }
 
 .tracksvg .sighead.warn .lr, .tracksvg .sighead.warn .lg { fill: var(--yellow); filter: url(#glow); }
+
+.asplist { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; container-type: inline-size; }
+.asprow { display: grid; grid-template-columns: minmax(140px, 1fr) 68px 116px 186px 62px 90px auto 34px; gap: 8px; align-items: center; padding: 4px 6px; border-radius: 10px; }
+.asprow.cur { background: rgba(31, 111, 235, .12); }
+.asprow.head { padding-top: 0; padding-bottom: 0; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text2); }
+.asprow .ac { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin: 0; }
+.asprow .ac > span { display: none; font-size: 11.5px; color: var(--text2); font-weight: 600; }
+.asprow .ac input, .asprow .ac select { width: 100%; min-width: 0; }
+.asprow select.r-stop { border-color: #ff3b3b; color: #ff8a8a; }
+.asprow select.r-go { border-color: var(--green); color: var(--green-l); }
+@container (max-width: 860px) {
+  .asprow { grid-template-columns: repeat(4, minmax(0, 1fr)) 34px; grid-template-areas: "nm nm nm nm del" "ad out lim role role" "look look test test test"; row-gap: 8px; padding: 12px; border: 1px solid var(--line); }
+  .asprow.cur { border-color: var(--blue); }
+  .asprow.head { display: none; }
+  .asprow .ac > span { display: block; }
+  .asprow .nm { grid-area: nm; } .asprow .ad { grid-area: ad; } .asprow .out { grid-area: out; } .asprow .look { grid-area: look; }
+  .asprow .lim { grid-area: lim; } .asprow .role { grid-area: role; } .asprow .test { grid-area: test; align-self: end; } .asprow .del { grid-area: del; align-self: start; }
+  .asprow .test .btn { width: 100%; justify-content: center; height: 38px; }
+}
+.mlist .nm { min-width: 0; } .mlist .nm small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
