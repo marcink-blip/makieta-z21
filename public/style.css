@@ -520,3 +520,6 @@ kbd { display: inline-block; min-width: 20px; text-align: center; background: va
 .t.steps td { vertical-align: middle; }
 .t.steps tr.curstep td { background: var(--blue-soft); }
 .nowrap { white-space: nowrap; }
+
+.days { display: flex; gap: 4px; }
+.days .btn { min-width: 34px; padding: 0 6px; }

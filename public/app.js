@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.7.3'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.8.0'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -938,6 +938,66 @@ function renderAcc() {
 //  AUTOMATYKA
 // ============================================================
 // ============================================================
+//  HARMONOGRAM
+// ============================================================
+const DAYS = [[1, 'pn'], [2, 'wt'], [3, 'śr'], [4, 'cz'], [5, 'pt'], [6, 'sb'], [7, 'nd']];
+function fmtNext(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const now = new Date();
+  const hm = d.toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return `dziś ${hm}`;
+  return `${d.toLocaleDateString('pl-PL', { weekday: 'short', day: 'numeric', month: 'numeric' })} ${hm}`;
+}
+function schedTriggerText(sc) {
+  const t = sc.trigger || {};
+  if (t.type === 'time') return `o ${t.time || '?'}${t.days && t.days.length && t.days.length < 7 ? ' (' + DAYS.filter(([k]) => t.days.includes(k)).map(([, n]) => n).join(', ') + ')' : ' codziennie'}`;
+  if (t.type === 'interval') return `co ${t.everyMin || '?'} min${t.from && t.to ? ` (${t.from}–${t.to})` : ''}`;
+  return 'uruchamiany ręcznie';
+}
+
+function schedulesCard() {
+  const list = L().schedules || [];
+  const st = S.st?.sched || {};
+  const on = S.st ? S.st.scheduleOn !== false : L().settings.scheduleOn !== false;
+  const scenOpts = (sel) => (L().scenarios || []).map((x) => `<option value="${x.id}" ${x.id === sel ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  const cards = list.map((sc) => {
+    const p = 'schedules#' + sc.id;
+    const r = st[sc.id] || {};
+    const t = sc.trigger || { type: 'manual' };
+    const items = (sc.items || []).map((it, i) => `<tr class="${r.running && r.item === i ? 'curstep' : ''}">
+      <td class="muted">${i + 1}</td>
+      <td><select data-path="${p}.items.${i}.scen">${scenOpts(it.scen) || '<option>— brak scenariuszy —</option>'}</select></td>
+      <td><div class="stepargs">potem przerwa <input type="number" min="0" step="5" value="${it.pauseSec ?? 0}" data-path="${p}.items.${i}.pauseSec" data-type="num" style="width:76px"> s</div></td>
+      <td class="nowrap stepbtns"><button class="wb" data-act="sit-move" data-sc="${sc.id}" data-i="${i}" data-d="-1">${ic('chevup')}</button><button class="wb" data-act="sit-move" data-sc="${sc.id}" data-i="${i}" data-d="1">${ic('chevdown')}</button><button class="wb" data-act="sit-del" data-sc="${sc.id}" data-i="${i}">${ic('x')}</button></td></tr>`).join('');
+    return `<section class="card">
+      <div class="card-h"><h2>${ic('auto')}${esc(sc.name)} ${r.running ? '<span class="pill on">● działa</span>' : ''}</h2>
+        <div class="row">${r.running ? `<button class="btn" data-act="sched-stop" data-id="${sc.id}">${ic('pause')}Zatrzymaj</button>` : `<button class="btn ok" data-act="sched-start" data-id="${sc.id}">${ic('play')}Uruchom teraz</button>`}
+        <button class="btn sm danger" data-act="sched-del" data-id="${sc.id}">${ic('trash')}</button></div></div>
+      ${r.running || r.error || r.next ? `<div class="note small ${r.error ? 'warn' : ''}" style="margin-bottom:12px">${r.error ? 'Błąd: ' + esc(r.error) : r.running ? `Pozycja ${r.item + 1}: ${esc(r.text || '')}${r.until ? ` – jeszcze ${Math.max(0, Math.ceil((r.until - nowSrv()) / 1000))} s` : ''}${r.rounds ? ` · runda ${r.rounds + 1}` : ''}` : ''}${!r.running && r.next && sc.enabled ? `Następne uruchomienie: <b>${fmtNext(r.next)}</b>${on ? '' : ' (harmonogram wstrzymany)'}` : ''}</div>` : ''}
+      <div class="row">
+        <label class="f">Nazwa<input type="text" value="${esc(sc.name)}" data-path="${p}.name" data-re></label>
+        <label class="f">Uruchamianie<select data-path="${p}.trigger.type" data-re>${[['manual', 'ręcznie'], ['time', 'o godzinie'], ['interval', 'co kilka minut']].map(([k, n]) => `<option value="${k}" ${t.type === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        ${t.type === 'time' ? `<label class="f">Godzina<input type="text" value="${esc(t.time || '18:00')}" data-path="${p}.trigger.time" placeholder="18:00" style="width:90px"></label>
+          <div class="f">Dni<div class="days">${DAYS.map(([k, n]) => `<button class="btn sm ${(t.days || [1, 2, 3, 4, 5, 6, 7]).includes(k) ? 'on' : ''}" data-act="sched-day" data-id="${sc.id}" data-d="${k}">${n}</button>`).join('')}</div></div>` : ''}
+        ${t.type === 'interval' ? `<label class="f">Co [min]<input type="number" min="1" value="${t.everyMin ?? 10}" data-path="${p}.trigger.everyMin" data-type="num" style="width:80px"></label>
+          <label class="f">Od<input type="text" value="${esc(t.from || '')}" data-path="${p}.trigger.from" placeholder="np. 16:00" style="width:90px"></label>
+          <label class="f">Do<input type="text" value="${esc(t.to || '')}" data-path="${p}.trigger.to" placeholder="np. 22:00" style="width:90px"></label>` : ''}
+        ${t.type !== 'manual' ? `<label class="chk" style="margin-bottom:8px"><input type="checkbox" ${sc.enabled ? 'checked' : ''} data-path="${p}.enabled" data-re> aktywny</label>` : ''}
+        <label class="chk" style="margin-bottom:8px"><input type="checkbox" ${sc.repeat ? 'checked' : ''} data-path="${p}.repeat"> powtarzaj listę w kółko</label>
+      </div>
+      <div class="tscroll" style="margin-top:12px"><table class="t steps"><thead><tr><th>#</th><th>Scenariusz</th><th>Po zakończeniu</th><th></th></tr></thead><tbody>${items || '<tr><td colspan="4" class="muted small">Brak pozycji</td></tr>'}</tbody></table></div>
+      <div class="row"><button class="btn sm" data-act="sit-add" data-sc="${sc.id}">${ic('plus')}Dodaj scenariusz</button></div>
+    </section>`;
+  }).join('');
+  return `<div class="card-h" style="margin:4px 0 -4px"><h2>Harmonogram</h2>
+      <div class="row"><label class="chk"><input type="checkbox" ${on ? 'checked' : ''} data-act-change="sched-master"> harmonogram włączony</label>
+      <button class="btn pri" data-act="sched-add">${ic('plus')}Nowy harmonogram</button></div></div>
+    ${cards || `<div class="card empty small">Harmonogram uruchamia scenariusze jeden po drugim – ręcznie, o wybranej godzinie albo co kilka minut. Najpierw utwórz scenariusze niżej, potem kliknij „Nowy harmonogram”.</div>`}
+    <p class="hint" style="margin-top:-6px">Czerwony STOP zatrzymuje wszystko i wstrzymuje harmonogram – włącz go ponownie przełącznikiem „harmonogram włączony”.</p>`;
+}
+
+// ============================================================
 //  SCENARIUSZE
 // ============================================================
 const STEP_TYPES = {
@@ -1098,6 +1158,7 @@ function renderAuto() {
         Jeśli w trakcie zmienisz prędkość, program przeliczy moment hamowania. Jeśli pociąg wjedzie na następny odcinek przed zatrzymaniem, dostanie natychmiastowy STOP.
       </div>
     </section>
+    ${schedulesCard()}
     ${scenariosCard()}
     ${routesCard()}
     <div class="card-h" style="margin:4px 0 -4px"><h2>Wahadła (jazda tam i z powrotem)</h2><button class="btn pri" data-act="sh-add">${ic("plus")}Dodaj wahadło</button></div>
@@ -1330,6 +1391,39 @@ const ACT = {
     L().routes = (L().routes || []).filter((r) => r.id !== el.dataset.id);
     changed(true);
   },
+  'sched-add': () => {
+    L().schedules = L().schedules || [];
+    const scs = L().scenarios || [];
+    L().schedules.push({ id: 'h' + Date.now().toString(36), name: `Harmonogram ${L().schedules.length + 1}`, enabled: false, repeat: false, trigger: { type: 'manual' }, items: scs.slice(0, 2).map((x) => ({ scen: x.id, pauseSec: 30 })) });
+    changed(true);
+  },
+  'sched-del': async (el) => {
+    if (!confirm('Usunąć harmonogram?')) return;
+    if (S.st?.sched?.[el.dataset.id]?.running) await cmd({ cmd: 'sched_stop', id: el.dataset.id });
+    L().schedules = L().schedules.filter((x) => x.id !== el.dataset.id);
+    changed(true);
+  },
+  'sched-start': async (el) => { await saveNow(); cmd({ cmd: 'sched_start', id: el.dataset.id }); },
+  'sched-stop': (el) => cmd({ cmd: 'sched_stop', id: el.dataset.id }),
+  'sched-day': (el) => {
+    const sc = L().schedules.find((x) => x.id === el.dataset.id);
+    const t = (sc.trigger = sc.trigger || { type: 'time' });
+    const days = new Set(t.days && t.days.length ? t.days : [1, 2, 3, 4, 5, 6, 7]);
+    const d = Number(el.dataset.d);
+    if (days.has(d)) days.delete(d); else days.add(d);
+    t.days = [...days].sort();
+    changed(true);
+  },
+  'sit-add': (el) => { const sc = L().schedules.find((x) => x.id === el.dataset.sc); sc.items.push({ scen: (L().scenarios || [])[0]?.id || '', pauseSec: 30 }); changed(true); },
+  'sit-del': (el) => { const sc = L().schedules.find((x) => x.id === el.dataset.sc); sc.items.splice(Number(el.dataset.i), 1); changed(true); },
+  'sit-move': (el) => {
+    const sc = L().schedules.find((x) => x.id === el.dataset.sc);
+    const i = Number(el.dataset.i);
+    const j = i + Number(el.dataset.d);
+    if (j < 0 || j >= sc.items.length) return;
+    [sc.items[i], sc.items[j]] = [sc.items[j], sc.items[i]];
+    changed(true);
+  },
   'scen-add': () => {
     L().scenarios = L().scenarios || [];
     const b = L().blocks;
@@ -1397,6 +1491,7 @@ const ACTC = {
     redrawPlan();
   },
   'ed-block': (el) => { S.ed.block = el.value; },
+  'sched-master': (el) => cmd({ cmd: 'sched_master', on: el.checked }),
   'step-type': (el) => { const sc = L().scenarios.find((x) => x.id === el.dataset.sc); sc.steps[Number(el.dataset.i)] = { type: el.value, ...stepDefaults(el.value) }; changed(true); },
   'route-detour': (el) => { const r = (L().routes || []).find((x) => x.id === el.dataset.id); if (r) { if (el.checked) delete r.noDetour; else r.noDetour = true; changed(false); } },
   'asp-role': (el) => { const a = accById(el.dataset.id); if (!a) return; a[el.dataset.role] = Number(el.dataset.i); changed(true); },
@@ -1463,7 +1558,8 @@ function connectEvents() {
   });
   es.addEventListener('patch', (e) => {
     const p = JSON.parse(e.data);
-    const o = S.layout[p.kind]?.find((x) => x.id === p.id);
+    if (p.kind === 'settings') S.layout.settings[p.field] = p.value;
+    const o = Array.isArray(S.layout[p.kind]) ? S.layout[p.kind].find((x) => x.id === p.id) : null;
     if (o) { if (p.value === null) delete o[p.field]; else o[p.field] = p.value; }
     if (S.tab !== 'panel' && S.tab !== 'plan') softRender();
   });

@@ -14,6 +14,7 @@ const WTYPES = {
   log: { title: 'Zdarzenia', icon: 'list', desc: 'Dziennik zdarzeń' },
   auto: { title: 'Automatyka', icon: 'auto', desc: 'Wahadła: start i stop' },
   status: { title: 'Centralka', icon: 'router', desc: 'Prąd, napięcie, zasilanie toru' },
+  schedule: { title: 'Harmonogram', icon: 'auto', desc: 'Kolejka scenariuszy, następne uruchomienie' },
   scenarios: { title: 'Scenariusze', icon: 'list', desc: 'Start i stop scenariuszy, aktualny krok' },
   routes: { title: 'Trasy', icon: 'route', desc: 'Drogi przebiegu: ustawianie jednym kliknięciem' },
 };
@@ -267,6 +268,21 @@ function drawRouteBar() {
 }
 
 const WBODY = {
+  schedule() {
+    const list = L().schedules || [];
+    const st = S.st?.sched || {};
+    const on = S.st?.scheduleOn !== false;
+    if (!list.length) return `<div class="empty small">Brak harmonogramów. <a href="#" data-act="tab" data-tab="auto">Utwórz w zakładce Automatyka</a></div>`;
+    return `<div class="arow"><span class="nm">Harmonogram ${on ? 'włączony' : '<b style="color:var(--yellow)">wstrzymany</b>'}</span><button class="chip ${on ? '' : 'green'}" data-act="sched-toggle" data-on="${on ? 0 : 1}">${on ? 'Wstrzymaj' : 'Włącz'}</button></div>
+      <div class="wlist">${list.map((sc) => {
+      const r = st[sc.id] || {};
+      const items = sc.items || [];
+      const sub = r.running ? `${r.item + 1}/${items.length}: ${r.text || ''}${r.until ? ' – ' + Math.max(0, Math.ceil((r.until - nowSrv()) / 1000)) + ' s' : ''}`
+        : r.error ? 'błąd: ' + r.error : `${schedTriggerText(sc)}${sc.enabled && r.next ? ' · następne ' + fmtNext(r.next) : ''}`;
+      return `<div class="arow"><span class="dot ${r.running ? 'g' : r.error ? 'r' : ''}"></span><span class="nm">${esc(sc.name)}<small>${esc(sub)}</small></span>
+        ${r.running ? `<button class="chip red" data-act="sched-stop" data-id="${sc.id}">Stop</button>` : `<button class="chip green" data-act="sched-start" data-id="${sc.id}">Start</button>`}</div>`;
+    }).join('')}</div>`;
+  },
   scenarios() {
     const list = L().scenarios || [];
     const run = S.st?.scen || {};
@@ -797,6 +813,7 @@ const DASH_ACT = {
   },
   'route-set': async (el) => { await saveNow(); cmd({ cmd: 'route_set', id: el.dataset.id }); },
   'route-release': (el) => cmd({ cmd: 'route_release', id: el.dataset.id }),
+  'sched-toggle': (el) => cmd({ cmd: 'sched_master', on: el.dataset.on === '1' }),
   pz: (el) => {
     const z = el.dataset.z;
     if (z === 'fit') { S.view = null; livePanel(); } else zoomAt(z === 'in' ? 1.3 : 1 / 1.3);

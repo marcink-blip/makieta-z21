@@ -25,6 +25,7 @@ class Engine extends EventEmitter {
     this.graph = {};
     this.sensorIndex = {};
     setInterval(() => this._kinTick(), 50);
+    setInterval(() => this._schedTick(), 5000);
     this.detMsgs = 0;
     this.lastDetAt = 0;
     this._loadRuntime();
@@ -456,6 +457,131 @@ class Engine extends EventEmitter {
     this.emitState();
   }
 
+  // ======================= harmonogram =======================
+  _sched(id) { return (this.layout.schedules || []).find((s) => s.id === id); }
+
+  _hm(str) { const m = /^(\d{1,2}):(\d{2})$/.exec(String(str || '')); return m ? Number(m[1]) * 60 + Number(m[2]) : null; }
+
+  // najbliższe automatyczne uruchomienie (ms) albo null
+  _nextStart(sc, now = Date.now()) {
+    const t = sc.trigger || {};
+    const d = new Date(now);
+    if (t.type === 'time') {
+      const hm = this._hm(t.time);
+      if (hm === null) return null;
+      const days = Array.isArray(t.days) && t.days.length ? t.days : [1, 2, 3, 4, 5, 6, 7];
+      for (let k = 0; k < 8; k++) {
+        const c = new Date(d.getFullYear(), d.getMonth(), d.getDate() + k, Math.floor(hm / 60), hm % 60, 0, 0);
+        const dow = c.getDay() === 0 ? 7 : c.getDay();
+        if (c.getTime() > now - 60000 && days.includes(dow) && !(this.rt.schedLast?.[sc.id] >= c.getTime())) return c.getTime();
+      }
+      return null;
+    }
+    if (t.type === 'interval') {
+      const every = Math.max(1, Number(t.everyMin) || 10) * 60000;
+      const last = this.rt.schedLast?.[sc.id] || 0;
+      let next = last ? last + every : now;
+      const from = this._hm(t.from);
+      const to = this._hm(t.to);
+      if (from !== null && to !== null) {
+        const nd = new Date(next);
+        const mins = nd.getHours() * 60 + nd.getMinutes();
+        if (mins < from) next = new Date(nd.getFullYear(), nd.getMonth(), nd.getDate(), Math.floor(from / 60), from % 60).getTime();
+        else if (mins >= to) next = new Date(nd.getFullYear(), nd.getMonth(), nd.getDate() + 1, Math.floor(from / 60), from % 60).getTime();
+      }
+      return next;
+    }
+    return null;
+  }
+
+  _schedTick() {
+    if (this.layout.settings.scheduleOn === false) return;
+    const now = Date.now();
+    for (const sc of this.layout.schedules || []) {
+      if (!sc.enabled || (sc.trigger || {}).type === 'manual' || !(sc.trigger || {}).type) continue;
+      if (this.rt.sched?.[sc.id]?.running) continue;
+      const next = this._nextStart(sc, now);
+      if (next !== null && next <= now) {
+        try { this.startSchedule(sc.id, 'harmonogram'); } catch (e) { this.log('warn', `Harmonogram „${sc.name}”: ${e.message}`); }
+        this.rt.schedLast = this.rt.schedLast || {};
+        this.rt.schedLast[sc.id] = now;
+      }
+    }
+  }
+
+  startSchedule(id, who) {
+    const sc = this._sched(id);
+    if (!sc) throw new Error('Nie ma takiego harmonogramu');
+    if (!(sc.items || []).length) throw new Error('Harmonogram nie ma pozycji');
+    this.rt.sched = this.rt.sched || {};
+    if (this.rt.sched[id]?.running) throw new Error('Ten harmonogram już działa');
+    if (who !== 'harmonogram') { this.rt.schedLast = this.rt.schedLast || {}; this.rt.schedLast[id] = Date.now(); }
+    const run = { running: true, item: 0, text: 'start', token: Symbol('sched'), rounds: 0 };
+    this.rt.sched[id] = run;
+    this.log('ok', `Harmonogram „${sc.name}” – start${who === 'harmonogram' ? ' (automatycznie)' : ''}`);
+    this._runSchedule(id, JSON.parse(JSON.stringify(sc)), run).catch((e) => {
+      run.running = false;
+      run.error = e.message;
+      this.log('error', `Harmonogram „${sc.name}”: ${e.message}`);
+      this.emitState();
+    });
+    this.emitState();
+  }
+
+  stopSchedule(id, alsoScenario = true) {
+    const run = this.rt.sched && this.rt.sched[id];
+    if (!run || !run.running) return;
+    run.running = false;
+    run.token = null;
+    run.text = 'zatrzymany';
+    if (alsoScenario && run.scen && this.rt.scen?.[run.scen]?.running) this.stopScenario(run.scen, true);
+    this.log('info', `Harmonogram „${this._sched(id)?.name || id}” – zatrzymany`);
+    this.emitState();
+  }
+
+  async _runSchedule(id, sc, run) {
+    const tok = run.token;
+    const alive = () => run.running && run.token === tok;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    do {
+      for (let i = 0; i < sc.items.length; i++) {
+        if (!alive()) return;
+        const it = sc.items[i];
+        const scn = this._scen(it.scen);
+        run.item = i;
+        run.until = null;
+        if (!scn) { this.log('warn', `Harmonogram „${sc.name}”: pozycja ${i + 1} – scenariusz nie istnieje, pomijam`); continue; }
+        // lokomotywa zajęta innym scenariuszem → czekaj
+        let started = false;
+        while (alive() && !started) {
+          try { this.startScenario(scn.id); started = true; } catch (e) {
+            run.text = `Czeka: ${e.message}`;
+            this.emitState();
+            await sleep(3000);
+          }
+        }
+        if (!alive()) return;
+        run.scen = scn.id;
+        run.text = `Scenariusz „${scn.name}”`;
+        this.emitState();
+        while (alive() && this.rt.scen?.[scn.id]?.running) await sleep(500);
+        if (!alive()) return;
+        const r = this.rt.scen?.[scn.id];
+        if (r && r.error) { this.log('warn', `Harmonogram „${sc.name}”: scenariusz „${scn.name}” zakończył się błędem – przerywam`); run.running = false; run.error = r.error; this.emitState(); return; }
+        const pause = (Number(it.pauseSec) || 0) * 1000;
+        if (pause && (i < sc.items.length - 1 || sc.repeat)) {
+          run.until = Date.now() + pause;
+          run.text = `Przerwa ${it.pauseSec} s`;
+          this.emitState();
+          while (alive() && Date.now() < run.until) await sleep(300);
+          run.until = null;
+        }
+      }
+      run.rounds++;
+    } while (sc.repeat && alive());
+    if (alive()) { run.running = false; run.text = 'zakończony'; this.log('ok', `Harmonogram „${sc.name}” – zakończony`); this.emitState(); }
+  }
+
   // ======================= scenariusze =======================
   _scen(id) { return (this.layout.scenarios || []).find((s) => s.id === id); }
 
@@ -472,6 +598,7 @@ class Engine extends EventEmitter {
     if (!sc) throw new Error('Nie ma takiego scenariusza');
     if (!sc.steps || !sc.steps.length) throw new Error('Scenariusz nie ma kroków');
     if (!this._loco(sc.loco)) throw new Error('Wybierz lokomotywę scenariusza');
+    if (this.rt.scen?.[id]?.running) throw new Error(`Scenariusz „${sc.name}” już działa`);
     for (const [oid, r] of Object.entries(this.rt.scen || {})) {
       const o = this._scen(oid);
       if (r.running && o && Number(o.loco) === Number(sc.loco) && oid !== id) throw new Error(`Ta lokomotywa wykonuje już scenariusz „${o.name}”`);
@@ -1364,7 +1491,14 @@ class Engine extends EventEmitter {
       case 'estop':
         this.z21.emergencyStop();
         for (const id of Object.keys(this.rt.shuttles)) this.stopShuttle(id, false);
+        for (const id of Object.keys(this.rt.sched || {})) this.stopSchedule(id, false);
         for (const id of Object.keys(this.rt.scen || {})) this.stopScenario(id, false);
+        if ((this.layout.schedules || []).some((s) => s.enabled && s.trigger && s.trigger.type !== 'manual') && this.layout.settings.scheduleOn !== false) {
+          this.layout.settings.scheduleOn = false;
+          this.store.save(this.layout);
+          this.emit('patch', { kind: 'settings', id: null, field: 'scheduleOn', value: false });
+          this.log('warn', 'Harmonogram wstrzymany po STOP – włącz go ponownie w oknie Harmonogram');
+        }
         for (const lr of Object.values(this.rt.locos)) {
           this._clearTimers(lr.address);
           if (lr.step > 0) lr.lastMoveAt = Date.now();
@@ -1394,6 +1528,9 @@ class Engine extends EventEmitter {
       case 'aspect': this.setAspect(c.id, c.idx); return {};
       case 'route_set': this.setRoute(c.id); return {};
       case 'scen_start': this.startScenario(c.id); return {};
+      case 'sched_start': this.startSchedule(c.id, 'ręcznie'); return {};
+      case 'sched_stop': this.stopSchedule(c.id, true); return {};
+      case 'sched_master': this.layout.settings.scheduleOn = !!c.on; this.store.save(this.layout); this.emit('patch', { kind: 'settings', id: null, field: 'scheduleOn', value: !!c.on }); this.log('info', `Harmonogram ${c.on ? 'włączony' : 'wstrzymany'}`); this.emitState(); return {};
       case 'scen_stop': this.stopScenario(c.id, c.halt !== false); return {};
       case 'route_release': this.releaseRoute(c.id, 'ręcznie'); return {};
       case 'set_orient': this.setOrient(addr, c.block, c.towards === 'A' ? 'A' : 'B'); return {};
@@ -1485,6 +1622,8 @@ class Engine extends EventEmitter {
       acc: this.rt.acc,
       aspect: this.rt.aspect || {},
       routes: this.rt.routes || {},
+      sched: Object.fromEntries((this.layout.schedules || []).map((s) => { const r = (this.rt.sched || {})[s.id] || {}; return [s.id, { running: !!r.running, item: r.item, text: r.text, until: r.until, error: r.error, rounds: r.rounds, next: s.enabled ? this._nextStart(s) : null }]; })),
+      scheduleOn: this.layout.settings.scheduleOn !== false,
       scen: Object.fromEntries(Object.entries(this.rt.scen || {}).map(([k, v]) => [k, { running: v.running, step: v.step, text: v.text, until: v.until, loops: v.loops, error: v.error }])),
       sensors: this.rt.sensors,
       simSensors: this.simSensors,
