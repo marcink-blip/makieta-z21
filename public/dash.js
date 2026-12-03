@@ -14,6 +14,7 @@ const WTYPES = {
   log: { title: 'Zdarzenia', icon: 'list', desc: 'Dziennik zdarzeń' },
   auto: { title: 'Automatyka', icon: 'auto', desc: 'Wahadła: start i stop' },
   status: { title: 'Centralka', icon: 'router', desc: 'Prąd, napięcie, zasilanie toru' },
+  scenarios: { title: 'Scenariusze', icon: 'list', desc: 'Start i stop scenariuszy, aktualny krok' },
   routes: { title: 'Trasy', icon: 'route', desc: 'Drogi przebiegu: ustawianie jednym kliknięciem' },
 };
 const DOCKS = [['left', 'Lewa kolumna'], ['right', 'Prawa kolumna'], ['bottom', 'Dół']];
@@ -266,6 +267,18 @@ function drawRouteBar() {
 }
 
 const WBODY = {
+  scenarios() {
+    const list = L().scenarios || [];
+    const run = S.st?.scen || {};
+    if (!list.length) return `<div class="empty small">Brak scenariuszy. <a href="#" data-act="tab" data-tab="auto">Utwórz w zakładce Automatyka</a></div>`;
+    return `<div class="wlist">${list.map((sc) => {
+      const r = run[sc.id];
+      const on = r && r.running;
+      const sub = on ? `krok ${r.step + 1}/${(sc.steps || []).length}: ${r.text || ''}${r.until ? ' – ' + Math.max(0, Math.ceil((r.until - nowSrv()) / 1000)) + ' s' : ''}` : r && r.error ? 'błąd: ' + r.error : `${locoName(sc.loco)} · ${(sc.steps || []).length} kroków${sc.loop ? ' · w kółko' : ''}`;
+      return `<div class="arow"><span class="dot ${on ? 'g' : r && r.error ? 'r' : ''}"></span><span class="nm">${esc(sc.name)}<small>${esc(sub)}</small></span>
+        ${on ? `<button class="chip red" data-act="scen-stop" data-id="${sc.id}">Stop</button>` : `<button class="chip green" data-act="scen-start" data-id="${sc.id}">Start</button>`}</div>`;
+    }).join('')}</div>`;
+  },
   routes() {
     const list = L().routes || [];
     const act = S.st?.routes || {};

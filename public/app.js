@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.6.2'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.7.0'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -937,6 +937,98 @@ function renderAcc() {
 // ============================================================
 //  AUTOMATYKA
 // ============================================================
+// ============================================================
+//  SCENARIUSZE
+// ============================================================
+const STEP_TYPES = {
+  route: { name: 'Ustaw trasę', icon: 'route' },
+  drive: { name: 'Jedź', icon: 'play' },
+  stopAt: { name: 'Zatrzymaj na odcinku', icon: 'stop' },
+  waitBlock: { name: 'Czekaj na wjazd na odcinek', icon: 'blocks' },
+  wait: { name: 'Postój / czekaj', icon: 'pause' },
+  stop: { name: 'Zatrzymaj teraz', icon: 'pause' },
+  fn: { name: 'Funkcja lokomotywy', icon: 'bulb' },
+  signal: { name: 'Ustaw semafor', icon: 'signal' },
+  acc: { name: 'Przestaw zwrotnicę', icon: 'div' },
+  release: { name: 'Zwolnij trasę', icon: 'x' },
+};
+
+function stepDefaults(type) {
+  const b = L().blocks[0]?.id || '';
+  return {
+    route: { route: (L().routes || [])[0]?.id || '' },
+    drive: { kmh: 40, dir: 'fwd' },
+    stopAt: { block: b },
+    waitBlock: { block: b },
+    wait: { sec: 30 },
+    stop: {},
+    fn: { fn: 2, mode: 'pulse', sec: 1.5 },
+    signal: { signal: L().accessories.find((a) => a.type === 'signal')?.id || '', aspect: 1 },
+    acc: { acc: L().accessories.find((a) => a.type === 'turnout')?.id || '', state: 0 },
+    release: { route: (L().routes || [])[0]?.id || '' },
+  }[type] || {};
+}
+
+function stepEditor(sc, s, i) {
+  const p = `scenarios#${sc.id}.steps.${i}`;
+  const sel = (field, opts, val, type = '') => `<select data-path="${p}.${field}" ${type ? `data-type="${type}"` : ''} data-re>${opts.map(([v, n]) => `<option value="${esc(v)}" ${String(val) === String(v) ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
+  const routes = (L().routes || []).map((r) => [r.id, r.name]);
+  const blocks = L().blocks.map((b) => [b.id, b.name]);
+  const loco = locoByAddr(sc.loco);
+  switch (s.type) {
+    case 'route': case 'release': return routes.length ? sel('route', routes, s.route) : '<span class="muted small">najpierw utwórz trasę</span>';
+    case 'drive': return `<input type="number" min="1" max="300" step="5" value="${s.kmh ?? 40}" data-path="${p}.kmh" data-type="num" style="width:76px"> km/h ${sel('dir', [['fwd', 'naprzód ▶'], ['back', '◀ wstecz'], ['same', 'bez zmiany kierunku']], s.dir || 'fwd')}`;
+    case 'stopAt': case 'waitBlock': return sel('block', blocks, s.block);
+    case 'wait': return `<input type="number" min="0" step="5" value="${s.sec ?? 30}" data-path="${p}.sec" data-type="num" style="width:76px"> s`;
+    case 'fn': {
+      const fns = Array.from({ length: 29 }, (_, n) => [n, `F${n}${loco?.fnNames?.[n] ? ' – ' + loco.fnNames[n] : ''}`]);
+      return `${sel('fn', fns, s.fn ?? 0, 'int')} ${sel('mode', [['pulse', 'włącz na chwilę'], ['on', 'włącz'], ['off', 'wyłącz']], s.mode || 'pulse')}${(s.mode || 'pulse') === 'pulse' ? ` <input type="number" min="0.5" step="0.5" value="${s.sec ?? 1.5}" data-path="${p}.sec" data-type="num" style="width:64px"> s` : ''}`;
+    }
+    case 'signal': {
+      const sigs = L().accessories.filter((a) => a.type === 'signal');
+      const a = accById(s.signal);
+      const asp = a && Array.isArray(a.aspects) && a.aspects.length ? a.aspects.map((x, k) => [k, x.name]) : [[0, 'Stój'], [1, 'Wolna droga']];
+      return `${sel('signal', sigs.map((x) => [x.id, x.name]), s.signal)} ${sel('aspect', asp, s.aspect ?? 1, 'int')}`;
+    }
+    case 'acc': {
+      const tos = L().accessories.filter((a) => a.type === 'turnout');
+      return `${sel('acc', tos.map((x) => [x.id, x.name]), s.acc)} ${sel('state', [[0, 'pozycja 1'], [1, 'pozycja 2']], s.state ?? 0, 'int')}`;
+    }
+    default: return '';
+  }
+}
+
+function scenariosCard() {
+  const list = L().scenarios || [];
+  const run = S.st?.scen || {};
+  const cards = list.map((sc) => {
+    const p = 'scenarios#' + sc.id;
+    const r = run[sc.id];
+    const on = r && r.running;
+    const steps = (sc.steps || []).map((s, i) => `<tr class="${on && r.step === i ? 'curstep' : ''}">
+      <td class="muted">${i + 1}</td>
+      <td><select data-act-change="step-type" data-sc="${sc.id}" data-i="${i}">${Object.entries(STEP_TYPES).map(([k, t]) => `<option value="${k}" ${s.type === k ? 'selected' : ''}>${t.name}</option>`).join('')}</select></td>
+      <td><div class="stepargs">${stepEditor(sc, s, i)}</div></td>
+      <td class="nowrap stepbtns"><button class="wb" data-act="step-move" data-sc="${sc.id}" data-i="${i}" data-d="-1" title="W górę">${ic('chevup')}</button><button class="wb" data-act="step-move" data-sc="${sc.id}" data-i="${i}" data-d="1" title="W dół">${ic('chevdown')}</button><button class="wb" data-act="step-del" data-sc="${sc.id}" data-i="${i}" title="Usuń krok">${ic('x')}</button></td></tr>`).join('');
+    return `<section class="card">
+      <div class="card-h"><h2>${ic('list')}${esc(sc.name)} ${on ? '<span class="pill on">● działa</span>' : ''}</h2>
+        <div class="row">${on ? `<button class="btn" data-act="scen-stop" data-id="${sc.id}">${ic('pause')}Zatrzymaj</button>` : `<button class="btn ok" data-act="scen-start" data-id="${sc.id}">${ic('play')}Start</button>`}
+        <button class="btn sm danger" data-act="scen-del" data-id="${sc.id}">${ic('trash')}</button></div></div>
+      ${r ? `<div class="note ${r.error ? 'warn' : ''} small" style="margin-bottom:12px">${r.error ? 'Błąd: ' + esc(r.error) : on ? `Krok ${r.step + 1}: ${esc(r.text || '')}${r.until ? ` – jeszcze ${Math.max(0, Math.ceil((r.until - nowSrv()) / 1000))} s` : ''}${r.loops ? ` · okrążenie ${r.loops + 1}` : ''}` : esc(r.text || '')}</div>` : ''}
+      <div class="row">
+        <label class="f">Nazwa<input type="text" value="${esc(sc.name)}" data-path="${p}.name" data-re></label>
+        <label class="f">Lokomotywa<select data-path="${p}.loco" data-type="int">${locoOptions(sc.loco)}</select></label>
+        <label class="chk" style="margin-bottom:8px"><input type="checkbox" ${sc.loop ? 'checked' : ''} data-path="${p}.loop"> powtarzaj w kółko</label>
+      </div>
+      <div class="tscroll" style="margin-top:12px"><table class="t steps"><thead><tr><th>#</th><th>Krok</th><th>Ustawienia</th><th></th></tr></thead><tbody>${steps || '<tr><td colspan="4" class="muted small">Brak kroków</td></tr>'}</tbody></table></div>
+      <div class="row"><button class="btn sm" data-act="step-add" data-sc="${sc.id}">${ic('plus')}Dodaj krok</button></div>
+    </section>`;
+  }).join('');
+  return `<div class="card-h" style="margin:4px 0 -4px"><h2>Scenariusze</h2><button class="btn pri" data-act="scen-add">${ic('plus')}Nowy scenariusz</button></div>
+    ${cards || `<div class="card empty small">Scenariusz to lista kroków wykonywanych po kolei, np.: ustaw trasę → jedź 40 km/h → zatrzymaj na torze 2 → postój 30 s → syrena → odjazd. Kliknij „Nowy scenariusz”.</div>`}
+    <p class="hint" style="margin-top:-6px">Podczas scenariusza nadal działają semafory, blokada odcinków i ograniczenia prędkości – krok „Jedź” czeka, aż droga będzie wolna. Krok „Ustaw trasę” czeka, aż trasę da się ustawić (także objazdem).</p>`;
+}
+
 function routesCard() {
   const list = L().routes || [];
   const rows = list.map((r) => {
@@ -999,6 +1091,7 @@ function renderAuto() {
         Jeśli w trakcie zmienisz prędkość, program przeliczy moment hamowania. Jeśli pociąg wjedzie na następny odcinek przed zatrzymaniem, dostanie natychmiastowy STOP.
       </div>
     </section>
+    ${scenariosCard()}
     ${routesCard()}
     <div class="card-h" style="margin:4px 0 -4px"><h2>Wahadła (jazda tam i z powrotem)</h2><button class="btn pri" data-act="sh-add">${ic("plus")}Dodaj wahadło</button></div>
     ${cards || '<div class="card empty">Brak automatyk. Wahadło jeździ lokomotywą między dwoma odcinkami krańcowymi z postojem na każdym z nich.</div>'}
@@ -1230,6 +1323,39 @@ const ACT = {
     L().routes = (L().routes || []).filter((r) => r.id !== el.dataset.id);
     changed(true);
   },
+  'scen-add': () => {
+    L().scenarios = L().scenarios || [];
+    const b = L().blocks;
+    L().scenarios.push({
+      id: 's' + Date.now().toString(36), name: `Scenariusz ${L().scenarios.length + 1}`, loco: L().locos[0]?.address, loop: false,
+      steps: [
+        { type: 'drive', kmh: 40, dir: 'fwd' },
+        { type: 'stopAt', block: b[0]?.id || '' },
+        { type: 'wait', sec: 30 },
+        { type: 'fn', fn: 2, mode: 'pulse', sec: 1.5 },
+        { type: 'drive', kmh: 40, dir: 'back' },
+      ],
+    });
+    changed(true);
+  },
+  'scen-del': (el) => {
+    if (!confirm('Usunąć scenariusz?')) return;
+    if (S.st?.scen?.[el.dataset.id]?.running) cmd({ cmd: 'scen_stop', id: el.dataset.id });
+    L().scenarios = L().scenarios.filter((x) => x.id !== el.dataset.id);
+    changed(true);
+  },
+  'scen-start': async (el) => { await saveNow(); cmd({ cmd: 'scen_start', id: el.dataset.id }); },
+  'scen-stop': (el) => cmd({ cmd: 'scen_stop', id: el.dataset.id }),
+  'step-add': (el) => { const sc = L().scenarios.find((x) => x.id === el.dataset.sc); sc.steps.push({ type: 'wait', ...stepDefaults('wait') }); changed(true); },
+  'step-del': (el) => { const sc = L().scenarios.find((x) => x.id === el.dataset.sc); sc.steps.splice(Number(el.dataset.i), 1); changed(true); },
+  'step-move': (el) => {
+    const sc = L().scenarios.find((x) => x.id === el.dataset.sc);
+    const i = Number(el.dataset.i);
+    const j = i + Number(el.dataset.d);
+    if (j < 0 || j >= sc.steps.length) return;
+    [sc.steps[i], sc.steps[j]] = [sc.steps[j], sc.steps[i]];
+    changed(true);
+  },
   'sh-add': () => {
     const b = L().blocks;
     L().automations.push({ id: uid('w'), type: 'shuttle', name: `Wahadło ${L().automations.length + 1}`, loco: L().locos[0]?.address, blockA: b[0]?.id || '', blockB: b[1]?.id || '', dirToB: true, step: 40, wait: 10 });
@@ -1264,6 +1390,7 @@ const ACTC = {
     redrawPlan();
   },
   'ed-block': (el) => { S.ed.block = el.value; },
+  'step-type': (el) => { const sc = L().scenarios.find((x) => x.id === el.dataset.sc); sc.steps[Number(el.dataset.i)] = { type: el.value, ...stepDefaults(el.value) }; changed(true); },
   'route-detour': (el) => { const r = (L().routes || []).find((x) => x.id === el.dataset.id); if (r) { if (el.checked) delete r.noDetour; else r.noDetour = true; changed(false); } },
   'asp-role': (el) => { const a = accById(el.dataset.id); if (!a) return; a[el.dataset.role] = Number(el.dataset.i); changed(true); },
   'sensor-pick': (el) => {

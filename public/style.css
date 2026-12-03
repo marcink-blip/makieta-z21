@@ -511,3 +511,12 @@ kbd { display: inline-block; min-width: 20px; text-align: center; background: va
 
 .menu .mi.danger { color: #ff7a70; }
 .menu .mi.danger .ic { color: #ff7a70; }
+
+.t.steps .stepargs { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.t.steps .stepbtns { width: 1%; }
+.t.steps .stepbtns .wb { display: inline-grid; }
+.t.steps td:first-child { width: 28px; }
+.t.steps td:nth-child(2) { width: 260px; }
+.t.steps td { vertical-align: middle; }
+.t.steps tr.curstep td { background: var(--blue-soft); }
+.nowrap { white-space: nowrap; }

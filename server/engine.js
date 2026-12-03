@@ -451,7 +451,166 @@ class Engine extends EventEmitter {
       if (this._stopApplies(lr, bid)) this._scheduleStop(addr, bid, 'signal');
       else this.log('info', `${loco.name}: sygnał na „${block.name}” dotyczy przeciwnego kierunku – przejazd`);
     }
+    // scenariusz: „zatrzymaj na odcinku”
+    if (lr.scenStop === bid && lr.step > 0 && !(lr.stop && !lr.stop.done)) this._scheduleStop(addr, bid, 'scenario');
     this.emitState();
+  }
+
+  // ======================= scenariusze =======================
+  _scen(id) { return (this.layout.scenarios || []).find((s) => s.id === id); }
+
+  // najwyższy stopień, przy którym prędkość w skali nie przekracza kmh
+  _stepForKmh(loco, kmh) {
+    kmh = Number(kmh) || 0;
+    if (kmh <= 0) return 0;
+    for (let s = this.maxStep(loco); s >= 1; s--) if (this.speedCms(loco, s) * 3.132 <= kmh) return s;
+    return 1;
+  }
+
+  startScenario(id) {
+    const sc = this._scen(id);
+    if (!sc) throw new Error('Nie ma takiego scenariusza');
+    if (!sc.steps || !sc.steps.length) throw new Error('Scenariusz nie ma kroków');
+    if (!this._loco(sc.loco)) throw new Error('Wybierz lokomotywę scenariusza');
+    for (const [oid, r] of Object.entries(this.rt.scen || {})) {
+      const o = this._scen(oid);
+      if (r.running && o && Number(o.loco) === Number(sc.loco) && oid !== id) throw new Error(`Ta lokomotywa wykonuje już scenariusz „${o.name}”`);
+    }
+    this.rt.scen = this.rt.scen || {};
+    const run = { running: true, step: 0, text: 'start', loops: 0, token: Symbol('run') };
+    this.rt.scen[id] = run;
+    this.log('ok', `Scenariusz „${sc.name}” – start`);
+    this._runScenario(id, JSON.parse(JSON.stringify(sc)), run).catch((e) => {
+      run.running = false;
+      run.error = e.message;
+      this.log('error', `Scenariusz „${sc.name}”: ${e.message}`);
+      this.emitState();
+    });
+    this.emitState();
+  }
+
+  stopScenario(id, halt) {
+    const run = this.rt.scen && this.rt.scen[id];
+    const sc = this._scen(id);
+    if (!run) return;
+    run.running = false;
+    run.text = 'zatrzymany';
+    run.token = null;
+    if (sc) {
+      const lr = this.rt.locos[Number(sc.loco)];
+      if (lr) {
+        lr.scenStop = null;
+        if (lr.stop && lr.stop.reason === 'scenario') { this._clearStopTimer(lr.address); lr.stop = null; }
+        if (halt && lr.step > 0) this._applySpeed(lr.address, 0, lr.fwd, 'auto');
+      }
+      this.log('info', `Scenariusz „${sc.name}” – zatrzymany`);
+    }
+    this.emitState();
+  }
+
+  async _runScenario(id, sc, run) {
+    const tok = run.token;
+    const alive = () => run.running && run.token === tok;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitUntil = async (fn, text) => {
+      if (text) { run.text = text; this.emitState(); }
+      while (alive() && !fn()) await sleep(150);
+      return alive();
+    };
+    do {
+      for (let i = 0; i < sc.steps.length; i++) {
+        if (!alive()) return;
+        run.step = i;
+        run.until = null;
+        await this._scenStep(sc, sc.steps[i], run, { alive, sleep, waitUntil });
+      }
+      run.loops++;
+    } while (sc.loop && alive());
+    if (alive()) {
+      run.running = false;
+      run.text = 'zakończony';
+      this.log('ok', `Scenariusz „${sc.name}” – zakończony`);
+      this.emitState();
+    }
+  }
+
+  async _scenStep(sc, s, run, { alive, sleep, waitUntil }) {
+    const addr = Number(sc.loco);
+    const loco = this._loco(addr);
+    const lr = this.rt.locos[addr];
+    if (!loco || !lr) throw new Error('Brak lokomotywy scenariusza');
+    const bn = (b) => this._block(b)?.name || '?';
+    switch (s.type) {
+      case 'route': {
+        const r = this._route(s.route);
+        if (!r) throw new Error('Krok „trasa”: trasa nie istnieje');
+        let warned = false;
+        while (alive()) {
+          try { this.setRoute(s.route); break; } catch (e) {
+            run.text = `Czeka na wolną drogę: ${e.message}`;
+            if (!warned) { this.log('warn', `Scenariusz „${sc.name}”: ${e.message} – czekam`); warned = true; }
+            this.emitState();
+            await sleep(2000);
+          }
+        }
+        return;
+      }
+      case 'release': this.releaseRoute(s.route, 'scenariusz'); return;
+      case 'drive': {
+        const fwd = s.dir === 'fwd' ? true : s.dir === 'back' ? false : lr.fwd;
+        const step = this._stepForKmh(loco, s.kmh);
+        // stoi przed semaforem / zajętym odcinkiem w tym samym kierunku → czekaj na wolną drogę
+        if (fwd === lr.fwd) {
+          await waitUntil(() => !(lr.stop && lr.stop.done && ((lr.stop.reason === 'signal' && this.rt.blocks[lr.stop.block]?.stop) || lr.stop.reason === 'block')), 'Czeka na sygnał zezwalający / wolną drogę');
+          if (!alive()) return;
+        }
+        if (lr.stop && lr.stop.done) lr.stop = null;
+        run.text = `Jazda ${s.kmh} km/h ${fwd ? 'naprzód' : 'wstecz'}`;
+        this._applySpeed(addr, step, fwd, 'auto');
+        return;
+      }
+      case 'stop':
+        this._applySpeed(addr, 0, lr.fwd, 'auto');
+        await waitUntil(() => (lr.eff || 0) === 0, 'Hamowanie…');
+        return;
+      case 'stopAt': {
+        lr.scenStop = s.block;
+        if (lr.block === s.block && lr.step > 0 && !(lr.stop && !lr.stop.done)) this._scheduleStop(addr, s.block, 'scenario');
+        await waitUntil(() => lr.block === s.block && lr.step === 0 && (lr.eff || 0) === 0, `Jedzie na „${bn(s.block)}” i tam stanie`);
+        lr.scenStop = null;
+        if (lr.stop && lr.stop.reason === 'scenario') lr.stop = null;
+        return;
+      }
+      case 'waitBlock':
+        await waitUntil(() => lr.block === s.block, `Czeka na wjazd na „${bn(s.block)}”`);
+        return;
+      case 'wait': {
+        const ms = (Number(s.sec) || 0) * 1000;
+        run.until = Date.now() + ms;
+        await waitUntil(() => Date.now() >= run.until, `Postój ${s.sec} s`);
+        run.until = null;
+        return;
+      }
+      case 'fn': {
+        const n = Number(s.fn) || 0;
+        lr.fn = lr.fn || [];
+        const set = (on) => { lr.fn[n] = on; this.z21.setFunction(addr, n, on); this.emitState(); };
+        run.text = `Funkcja F${n}`;
+        if (s.mode === 'off') set(false);
+        else if (s.mode === 'on') set(true);
+        else { set(true); await sleep((Number(s.sec) || 1.5) * 1000); set(false); }
+        return;
+      }
+      case 'signal': {
+        const a = this.layout.accessories.find((x) => x.id === s.signal);
+        if (!a) throw new Error('Krok „semafor”: semafor nie istnieje');
+        if (this._hasAspects(a)) this.setAspect(a.id, Number(s.aspect) || 0);
+        else this.setAcc(a.id, Number(s.aspect) ? 1 : 0);
+        return;
+      }
+      case 'acc': this.setAcc(s.acc, Number(s.state) ? 1 : 0); await sleep(300); return;
+      default: return;
+    }
   }
 
   // ---------- kierunek jazdy na planie ----------
@@ -1144,6 +1303,7 @@ class Engine extends EventEmitter {
       case 'estop':
         this.z21.emergencyStop();
         for (const id of Object.keys(this.rt.shuttles)) this.stopShuttle(id, false);
+        for (const id of Object.keys(this.rt.scen || {})) this.stopScenario(id, false);
         for (const lr of Object.values(this.rt.locos)) {
           this._clearTimers(lr.address);
           if (lr.step > 0) lr.lastMoveAt = Date.now();
@@ -1172,6 +1332,8 @@ class Engine extends EventEmitter {
       case 'acc': this.setAcc(c.id, c.state); return {};
       case 'aspect': this.setAspect(c.id, c.idx); return {};
       case 'route_set': this.setRoute(c.id); return {};
+      case 'scen_start': this.startScenario(c.id); return {};
+      case 'scen_stop': this.stopScenario(c.id, c.halt !== false); return {};
       case 'route_release': this.releaseRoute(c.id, 'ręcznie'); return {};
       case 'set_orient': this.setOrient(addr, c.block, c.towards === 'A' ? 'A' : 'B'); return {};
       case 'acc_raw': this.z21.setTurnout(Number(c.address), Number(c.out) ? 1 : 0); return {};
@@ -1262,6 +1424,7 @@ class Engine extends EventEmitter {
       acc: this.rt.acc,
       aspect: this.rt.aspect || {},
       routes: this.rt.routes || {},
+      scen: Object.fromEntries(Object.entries(this.rt.scen || {}).map(([k, v]) => [k, { running: v.running, step: v.step, text: v.text, until: v.until, loops: v.loops, error: v.error }])),
       sensors: this.rt.sensors,
       simSensors: this.simSensors,
       shuttles,
