@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.8.2'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.8.3'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -831,23 +831,44 @@ function locoDetail(l) {
 //  AKCESORIA
 // ============================================================
 // Szablony obrazów sygnałowych dla dekodera Z21 Signal (adresy liczone od adresu bazowego semafora).
+// Każdy obraz: [nazwa, przesunięcie adresu od bazowego, wyjście (0 = czerwony/1, 1 = zielony/2), wygląd na planie, ograniczenie km/h]
+// Dekoder Z21 Signal (10836) używa kolejnych adresów od adresu bazowego – jeśli obraz się nie zgadza,
+// popraw adres/wyjście tak jak w konfiguracji sygnału w aplikacji Z21.
+const sigTpl = (group, name, list) => ({
+  group, name,
+  span: Math.max(...list.map((x) => x[1])) + 1,
+  aspects: (A) => list.map(([n, d, out, look, lim]) => ({ name: n, cmds: [{ addr: A + d, out }], ...(look ? { look } : {}), ...(lim ? { limitKmh: lim } : {}) })),
+});
 const SIGNAL_TEMPLATES = {
-  db_ausfahr: {
-    name: 'Z21 Signal – DB sygnał wyjazdowy (Hp0 / Hp1 / Hp2 / Sh1)',
-    aspects: (A) => [
-      { name: 'Hp0 – Stój', cmds: [{ addr: A, out: 0 }], look: 'stop' },
-      { name: 'Hp1 – Jazda', cmds: [{ addr: A, out: 1 }], look: 'go' },
-      { name: 'Hp2 – Jazda z ograniczeniem', cmds: [{ addr: A + 1, out: 1 }], look: 'slow', limitKmh: 40 },
-      { name: 'Hp0 + Sh1 – Manewry', cmds: [{ addr: A + 1, out: 0 }], look: 'shunt', limitKmh: 25 },
-    ],
-  },
-  db_block: {
-    name: 'Z21 Signal – DB sygnał 2-stawny (Hp0 / Hp1)',
-    aspects: (A) => [
-      { name: 'Hp0 – Stój', cmds: [{ addr: A, out: 0 }] },
-      { name: 'Hp1 – Jazda', cmds: [{ addr: A, out: 1 }] },
-    ],
-  },
+  db_ausfahr: sigTpl('DB – semafory świetlne (H/V)', 'Sygnał wyjazdowy (Hp0 / Hp1 / Hp2 / Sh1)', [
+    ['Hp0 – Stój', 0, 0, 'stop'], ['Hp1 – Jazda', 0, 1, 'go'], ['Hp2 – Jazda z ograniczeniem', 1, 1, 'slow', 40], ['Hp0 + Sh1 – Manewry', 1, 0, 'shunt', 25]]),
+  db_einfahr: sigTpl('DB – semafory świetlne (H/V)', 'Sygnał wjazdowy (Hp0 / Hp1 / Hp2)', [
+    ['Hp0 – Stój', 0, 0, 'stop'], ['Hp1 – Jazda', 0, 1, 'go'], ['Hp2 – Jazda z ograniczeniem', 1, 1, 'slow', 40]]),
+  db_block: sigTpl('DB – semafory świetlne (H/V)', 'Sygnał odstępowy / blokowy (Hp0 / Hp1)', [
+    ['Hp0 – Stój', 0, 0, 'stop'], ['Hp1 – Jazda', 0, 1, 'go']]),
+  db_einfahr_vr: sigTpl('DB – semafory świetlne (H/V)', 'Sygnał wjazdowy z przedsygnałem na maszcie', [
+    ['Hp0 – Stój', 0, 0, 'stop'], ['Hp1 + Vr0 – Jazda, następny stój', 0, 1, 'warn'], ['Hp1 + Vr1 – Jazda, następny jazda', 1, 0, 'go'], ['Hp1 + Vr2 – Jazda, następny ograniczenie', 1, 1, 'go'],
+    ['Hp2 + Vr0 – Ograniczenie, następny stój', 2, 0, 'slow', 40], ['Hp2 + Vr1 – Ograniczenie, następny jazda', 2, 1, 'slow', 40], ['Hp2 + Vr2 – Ograniczenie, następny ograniczenie', 3, 0, 'slow', 40]]),
+  db_ausfahr_vr: sigTpl('DB – semafory świetlne (H/V)', 'Sygnał wyjazdowy z przedsygnałem na maszcie (+ Sh1)', [
+    ['Hp0 – Stój', 0, 0, 'stop'], ['Hp1 + Vr0 – Jazda, następny stój', 0, 1, 'warn'], ['Hp1 + Vr1 – Jazda, następny jazda', 1, 0, 'go'], ['Hp1 + Vr2 – Jazda, następny ograniczenie', 1, 1, 'go'],
+    ['Hp2 + Vr0 – Ograniczenie, następny stój', 2, 0, 'slow', 40], ['Hp2 + Vr1 – Ograniczenie, następny jazda', 2, 1, 'slow', 40], ['Hp2 + Vr2 – Ograniczenie, następny ograniczenie', 3, 0, 'slow', 40],
+    ['Hp0 + Sh1 – Manewry', 3, 1, 'shunt', 25]]),
+  db_vor: sigTpl('DB – semafory świetlne (H/V)', 'Przedsygnał / tarcza ostrzegawcza (Vr0 / Vr1 / Vr2)', [
+    ['Vr0 – Spodziewaj się stój', 0, 0, 'warn'], ['Vr1 – Spodziewaj się jazdy', 0, 1, 'go'], ['Vr2 – Spodziewaj się ograniczenia', 1, 1, 'slow']]),
+  db_sperr: sigTpl('DB – semafory świetlne (H/V)', 'Tarcza zaporowa / sygnał manewrowy (Sh0 / Sh1)', [
+    ['Sh0 – Stój, manewry zabronione', 0, 0, 'stop'], ['Sh1 – Manewry dozwolone', 0, 1, 'shunt', 25]]),
+  db_ks: sigTpl('DB – sygnały Ks', 'Sygnał wielostawny Ks (Hp0 / Ks1 / Ks2 / Sh1)', [
+    ['Hp0 – Stój', 0, 0, 'stop'], ['Ks1 – Jazda', 0, 1, 'go'], ['Ks2 – Jazda, następny stój', 1, 0, 'warn'], ['Hp0 + Sh1 – Manewry', 1, 1, 'shunt', 25]]),
+  pkp_sem: sigTpl('PKP – semafory świetlne', 'Semafor świetlny (S1 / S2 / S5 / S10 / Sz)', [
+    ['S1 – Stój', 0, 0, 'stop'], ['S2 – Jazda z największą prędkością', 0, 1, 'go'], ['S5 – Jazda, następny stój', 1, 0, 'warn'],
+    ['S10 – Jazda 40 km/h, następny stój', 1, 1, 'slow', 40], ['Sz – Sygnał zastępczy', 2, 0, 'shunt', 20]]),
+  pkp_tm: sigTpl('PKP – semafory świetlne', 'Tarcza manewrowa (Ms1 / Ms2)', [
+    ['Ms1 – Jazda manewrowa zabroniona', 0, 0, 'stop'], ['Ms2 – Jazda manewrowa dozwolona', 0, 1, 'shunt', 25]]),
+};
+const sigTplOptions = (sel) => {
+  const groups = {};
+  for (const [k, t] of Object.entries(SIGNAL_TEMPLATES)) (groups[t.group] = groups[t.group] || []).push(`<option value="${k}" ${k === sel ? 'selected' : ''}>${t.name} – ${t.span} ${t.span === 1 ? 'adres' : 'adresy'}</option>`);
+  return Object.entries(groups).map(([g, o]) => `<optgroup label="${g}">${o.join('')}</optgroup>`).join('');
 };
 
 function signalCard(a) {
@@ -855,10 +876,10 @@ function signalCard(a) {
   const asp = Array.isArray(a.aspects) ? a.aspects : [];
   const cur = S.st?.aspect?.[a.id];
   const rows = asp.map((x, i) => `<tr>
-      <td><input type="text" value="${esc(x.name)}" data-path="${p}.aspects.${i}.name"></td>
+      <td><input type="text" value="${esc(x.name)}" data-path="${p}.aspects.${i}.name" title="${esc(x.name)}" style="min-width:260px"></td>
       <td><input type="number" min="1" max="2048" value="${x.cmds?.[0]?.addr ?? ''}" data-path="${p}.aspects.${i}.cmds.0.addr" data-type="int"></td>
       <td><select data-path="${p}.aspects.${i}.cmds.0.out" data-type="int"><option value="0" ${!Number(x.cmds?.[0]?.out) ? 'selected' : ''}>1 – czerwony</option><option value="1" ${Number(x.cmds?.[0]?.out) ? 'selected' : ''}>2 – zielony</option></select></td>
-      <td><select data-path="${p}.aspects.${i}.look" data-re title="Jak ten obraz ma wyglądać na planie – ustaw tak, jak świeci semafor na makiecie">${[['', 'automatycznie'], ['stop', 'czerwone'], ['go', 'zielone'], ['slow', 'zielone + pomarańczowe'], ['shunt', 'czerwone + białe']].map(([k, n]) => `<option value="${k}" ${(x.look || '') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></td>
+      <td><select data-path="${p}.aspects.${i}.look" data-re title="Jak ten obraz ma wyglądać na planie – ustaw tak, jak świeci semafor na makiecie">${[['', 'automatycznie'], ['stop', 'czerwone'], ['go', 'zielone'], ['slow', 'zielone + pomarańczowe'], ['warn', 'pomarańczowe (następny stój)'], ['shunt', 'czerwone + białe'], ['off', 'zgaszony']].map(([k, n]) => `<option value="${k}" ${(x.look || '') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></td>
       <td><input type="number" min="0" max="300" step="5" value="${x.limitKmh ?? ''}" placeholder="—" data-path="${p}.aspects.${i}.limitKmh" data-type="num" title="Maksymalna prędkość w skali przy tym obrazie (puste = bez ograniczenia)" style="width:76px"></td>
       <td><label class="chk small"><input type="checkbox" ${Number(a.stopAspect ?? 0) === i ? 'checked' : ''} data-act-change="asp-role" data-id="${a.id}" data-role="stopAspect" data-i="${i}"> STOP</label></td>
       <td><label class="chk small"><input type="checkbox" ${Number(a.goAspect ?? 1) === i ? 'checked' : ''} data-act-change="asp-role" data-id="${a.id}" data-role="goAspect" data-i="${i}"> jazda</label></td>
@@ -869,9 +890,10 @@ function signalCard(a) {
     <div class="row">
       ${a.block ? `<label class="f">Zatrzymuje pociągi${stopDirSelect(p + '.stopDir', a.block, a.stopDir)}</label>
         ${(() => { const sd = signalSideFromPlan(a); return sd && sd !== (a.stopDir || 'both') ? `<button class="btn" data-act="sig-dir-plan" data-id="${a.id}" data-side="${sd}" title="Semafor stoi na planie po tej stronie odcinka">Wg planu: ${esc(dirLabel(a.block, sd))}</button>` : ''; })()}` : ''}
-      <label class="f">Szablon<select data-ui="sigTpl"><option value="db_ausfahr">${SIGNAL_TEMPLATES.db_ausfahr.name}</option><option value="db_block">${SIGNAL_TEMPLATES.db_block.name}</option></select></label>
+      <label class="f">Szablon<select data-ui="sigTpl" data-re>${sigTplOptions(S.sigTpl || 'db_ausfahr')}</select></label>
       <label class="f">Adres bazowy (z aplikacji Z21)<input type="number" min="1" max="2048" value="${a.address}" data-path="${p}.address" data-type="int"></label>
       <button class="btn pri" data-act="asp-tpl" data-id="${a.id}">${ic('download')}Wczytaj szablon</button>
+      <span class="muted small" style="align-self:center">${(() => { const t = SIGNAL_TEMPLATES[S.sigTpl || 'db_ausfahr']; const A = Number(a.address) || 1; return t ? `zajmie adres${t.span > 1 ? 'y ' + A + '–' + (A + t.span - 1) : ' ' + A}` : ''; })()}</span>
       ${asp.length ? `<button class="btn danger" data-act="asp-clear" data-id="${a.id}">Zwykły semafor (bez obrazów)</button>` : ''}
     </div>
     ${asp.length ? `<div class="tscroll" style="margin-top:14px"><table class="t"><thead><tr><th>Obraz</th><th>Adres</th><th>Wyjście</th><th>Na planie</th><th>Ogranicz. km/h</th><th>Używany jako</th><th></th><th>Test</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
@@ -1429,8 +1451,9 @@ const ACT = {
     if (!a || !t) return;
     if ((a.aspects || []).length && !confirm('Zastąpić obecne obrazy sygnałowe szablonem?')) return;
     a.aspects = t.aspects(Number(a.address) || 1);
-    a.stopAspect = 0;
-    a.goAspect = 1;
+    a.stopAspect = Math.max(0, a.aspects.findIndex((x) => x.look === 'stop'));
+    const go = a.aspects.findIndex((x) => x.look === 'go');
+    a.goAspect = go >= 0 ? go : 1;
     changed(true);
   },
   'sig-dir-plan': (el) => { const a = accById(el.dataset.id); if (a) { a.stopDir = el.dataset.side; changed(true); } },

@@ -80,6 +80,7 @@ const Render = (() => {
     if (idx === Number(acc.stopAspect ?? 0)) return 'stop';
     const n = ((acc.aspects[idx] || {}).name || '').toLowerCase();
     if (/sh ?1|sh0|manew|rangier/.test(n)) return 'shunt';
+    if (/^(vr ?0|ks ?2|s5)\b|następny stój/.test(n)) return 'warn';
     if (/hp ?2|ogranicz|zwoln|langsam/.test(n)) return 'slow';
     return 'go';
   }
