@@ -436,7 +436,7 @@ class Engine extends EventEmitter {
     lr.enterSrc = src;
     const now = Date.now();
     const v = this.speedCms(loco, lr.eff ?? lr.step);
-    lr.pos = { cm: (v * (now - t)) / 1000, t: now };
+    lr.pos = { cm: (v * (now - t)) / 1000, t: now, known: true };
     this.log('info', `${loco.name} → ${block.name} (${src})`);
 
     this._learnDirection(lr, bid, from);
@@ -584,10 +584,36 @@ class Engine extends EventEmitter {
       case 'waitBlock':
         await waitUntil(() => lr.block === s.block, `Czeka na wjazd na „${bn(s.block)}”`);
         return;
-      case 'wait': {
+      case 'dwell': {
+        this._applySpeed(addr, 0, lr.fwd, 'auto');
+        await waitUntil(() => (lr.eff || 0) === 0, 'Hamowanie…');
+        if (!alive()) return;
         const ms = (Number(s.sec) || 0) * 1000;
         run.until = Date.now() + ms;
         await waitUntil(() => Date.now() >= run.until, `Postój ${s.sec} s`);
+        run.until = null;
+        return;
+      }
+      case 'driveFor': {
+        const fwd = s.dir === 'fwd' ? true : s.dir === 'back' ? false : lr.fwd;
+        if (fwd === lr.fwd) {
+          await waitUntil(() => !(lr.stop && lr.stop.done && ((lr.stop.reason === 'signal' && this.rt.blocks[lr.stop.block]?.stop) || lr.stop.reason === 'block')), 'Czeka na sygnał zezwalający / wolną drogę');
+          if (!alive()) return;
+        }
+        if (lr.stop && lr.stop.done) lr.stop = null;
+        this._applySpeed(addr, this._stepForKmh(loco, s.kmh), fwd, 'auto');
+        const ms = (Number(s.sec) || 0) * 1000;
+        run.until = Date.now() + ms;
+        await waitUntil(() => Date.now() >= run.until, `Jazda ${s.kmh} km/h ${fwd ? 'naprzód' : 'wstecz'} przez ${s.sec} s`);
+        run.until = null;
+        this._applySpeed(addr, 0, lr.fwd, 'auto'); // zatrzymaj także gdy scenariusz przerwano w trakcie
+        await waitUntil(() => (lr.eff || 0) === 0, 'Hamowanie…');
+        return;
+      }
+      case 'wait': {
+        const ms = (Number(s.sec) || 0) * 1000;
+        run.until = Date.now() + ms;
+        await waitUntil(() => Date.now() >= run.until, `Czekam ${s.sec} s (lokomotywa ${lr.step ? 'jedzie dalej' : 'stoi'})`);
         run.until = null;
         return;
       }
@@ -750,7 +776,32 @@ class Engine extends EventEmitter {
     return !(here.length === 1 && here[0] === lr);
   }
 
+  // Lokomotywa prowadzona przez automatykę (scenariusz albo wahadło)?
+  _automated(addr) {
+    if (this._shuttleOf(addr)) return true;
+    for (const [id, r] of Object.entries(this.rt.scen || {})) {
+      const sc = this._scen(id);
+      if (r.running && sc && Number(sc.loco) === Number(addr)) return true;
+    }
+    return false;
+  }
+
   _blockGuard(lr, loco) {
+    // automatyka nie wyprowadzi lokomotywy z odcinka na ślepy tor (kozioł / koniec toru) – stanie przed końcem odcinka
+    if (this.layout.settings.deadEndGuard !== false) {
+      const tw = this._towards(lr);
+      const auto = lr.block && tw && (lr.step > 0 || (lr.stop && lr.stop.reason === 'deadend')) && this._automated(lr.address);
+      const accState = (t) => [this.rt.acc[t.acc] || 0, t.acc2 ? this.rt.acc[t.acc2] || 0 : 0];
+      const dead = auto && Track.traceExit(this.layout.tiles, this.tileIdx, lr.block, tw, accState).deadEnd;
+      const st0 = lr.stop;
+      if (dead && lr.step > 0 && !st0) {
+        this._scheduleStop(lr.address, lr.block, 'deadend');
+        this.log('warn', `${loco.name}: za „${this._block(lr.block)?.name}” tor się kończy – automatyka zatrzymuje lokomotywę przed końcem odcinka`);
+      } else if (st0 && st0.reason === 'deadend' && !dead) {
+        this._clearStopTimer(lr.address);
+        lr.stop = null;
+      }
+    }
     if (this.layout.settings.blockProtection === false) return;
     const next = lr.step > 0 || (lr.stop && lr.stop.reason === 'block') ? this._nextBlockFor(lr) : null;
     const blocked = next && this._occupiedByOther(next, lr);
@@ -830,9 +881,10 @@ class Engine extends EventEmitter {
     if (src !== 'external') { lr.lastTx = now; this.z21.drive(addr, step, fwd, loco.steps); }
     if (src === 'manual' || src === 'external') {
       // zmiana kierunku na odcinku: odległość liczymy teraz od drugiego końca
-      if (dirChanged && lr.pos && lr.block) {
+      // (tylko gdy położenie jest znane z wjazdu – po ręcznym ustawieniu lokomotywy liczymy od miejsca postawienia)
+      if (dirChanged && lr.pos && lr.block && lr.pos.known) {
         const len = Number(this._block(lr.block)?.length) || 0;
-        lr.pos = { cm: Math.max(0, len - lr.pos.cm), t: now };
+        lr.pos = { cm: Math.max(0, len - lr.pos.cm), t: now, known: true };
       }
       const st = lr.stop;
       if (st) {

@@ -221,17 +221,22 @@
 
   // Następny odcinek na drodze pociągu: wyjazd końcem `side` odcinka `bid`, dalej po torach
   // zgodnie z położeniem zwrotnic (accState(tile) → [s1, s2]). Zwraca id odcinka albo null.
-  function nextBlock(tiles, idx, bid, side, accState) {
+  // Co jest za końcem `side` odcinka `bid` (po torach bez czujnika, zgodnie z położeniem zwrotnic):
+  // { block } – następny odcinek, { deadEnd: true } – tor się kończy (kozioł / koniec toru), {} – nie wiadomo (pętla).
+  function traceExit(tiles, idx, bid, side, accState) {
     const info = blockEnds(tiles, bid, idx);
-    for (const end of info.ends.filter((e) => e.side === side)) {
+    const ends = info.ends.filter((e) => e.side === side);
+    if (!ends.length) return {};
+    for (const end of ends) {
       let cur = end.n;
+      if (!cur) return { deadEnd: true };
       const seen = new Set();
       while (cur) {
         const { tile, dir } = cur;
         const sk = key(tile.x, tile.y) + ':' + dir;
         if (seen.has(sk)) break;
         seen.add(sk);
-        if (tile.block) { if (tile.block !== bid) return tile.block; break; }
+        if (tile.block) { if (tile.block !== bid) return { block: tile.block }; break; }
         let routes = tileRoutes(tile).filter((r) => r.length === 2 && r.includes(dir));
         if (routes.length > 1) {
           // wjazd od strony iglic: decyduje ustawienie zwrotnicy
@@ -241,13 +246,18 @@
           const on = routes.filter((r) => act.some((i) => all[i] === r || (all[i][0] === r[0] && all[i][1] === r[1])));
           if (on.length) routes = on;
         }
-        if (!routes.length) break;
+        if (!routes.length) return { deadEnd: true }; // kozioł
         const r = routes[0];
         const out = r[0] === dir ? r[1] : r[0];
         cur = neighbor(tile, out, idx);
+        if (!cur) return { deadEnd: true }; // koniec toru na planie
       }
     }
-    return null;
+    return {};
+  }
+
+  function nextBlock(tiles, idx, bid, side, accState) {
+    return traceExit(tiles, idx, bid, side, accState).block || null;
   }
 
   // Czy z danego końca odcinka (idąc po torach bez odcinka) dojedzie się do odcinka `target`?
@@ -298,5 +308,5 @@
     return tile.swap ? [b, a] : [a, b];
   }
 
-  return { DX, DY, TYPES, key, activeRoutes, dslipStates, blockEnds, endReaches, nextBlock, findPath, pathSettings, pathEnds, DSLIP2, DSLIP2_INV, tileRoutes, tileEnds, indexTiles, neighbor, exitsFrom, blockGraph, openEnds };
+  return { DX, DY, TYPES, key, activeRoutes, dslipStates, blockEnds, endReaches, nextBlock, traceExit, findPath, pathSettings, pathEnds, DSLIP2, DSLIP2_INV, tileRoutes, tileEnds, indexTiles, neighbor, exitsFrom, blockGraph, openEnds };
 });

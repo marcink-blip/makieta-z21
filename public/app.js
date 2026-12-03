@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.7.0'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.7.1'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -945,7 +945,9 @@ const STEP_TYPES = {
   drive: { name: 'Jedź', icon: 'play' },
   stopAt: { name: 'Zatrzymaj na odcinku', icon: 'stop' },
   waitBlock: { name: 'Czekaj na wjazd na odcinek', icon: 'blocks' },
-  wait: { name: 'Postój / czekaj', icon: 'pause' },
+  dwell: { name: 'Postój (zatrzymaj i stój)', icon: 'pause' },
+  driveFor: { name: 'Jedź przez czas, potem stop', icon: 'play' },
+  wait: { name: 'Czekaj (jazda trwa dalej)', icon: 'pause' },
   stop: { name: 'Zatrzymaj teraz', icon: 'pause' },
   fn: { name: 'Funkcja lokomotywy', icon: 'bulb' },
   signal: { name: 'Ustaw semafor', icon: 'signal' },
@@ -961,6 +963,8 @@ function stepDefaults(type) {
     stopAt: { block: b },
     waitBlock: { block: b },
     wait: { sec: 30 },
+    dwell: { sec: 30 },
+    driveFor: { kmh: 20, dir: 'back', sec: 3 },
     stop: {},
     fn: { fn: 2, mode: 'pulse', sec: 1.5 },
     signal: { signal: L().accessories.find((a) => a.type === 'signal')?.id || '', aspect: 1 },
@@ -979,7 +983,9 @@ function stepEditor(sc, s, i) {
     case 'route': case 'release': return routes.length ? sel('route', routes, s.route) : '<span class="muted small">najpierw utwórz trasę</span>';
     case 'drive': return `<input type="number" min="1" max="300" step="5" value="${s.kmh ?? 40}" data-path="${p}.kmh" data-type="num" style="width:76px"> km/h ${sel('dir', [['fwd', 'naprzód ▶'], ['back', '◀ wstecz'], ['same', 'bez zmiany kierunku']], s.dir || 'fwd')}`;
     case 'stopAt': case 'waitBlock': return sel('block', blocks, s.block);
-    case 'wait': return `<input type="number" min="0" step="5" value="${s.sec ?? 30}" data-path="${p}.sec" data-type="num" style="width:76px"> s`;
+    case 'wait': return `<input type="number" min="0" step="5" value="${s.sec ?? 30}" data-path="${p}.sec" data-type="num" style="width:76px"> s <span class="muted small">– lokomotywa się nie zatrzymuje</span>`;
+    case 'dwell': return `<input type="number" min="0" step="5" value="${s.sec ?? 30}" data-path="${p}.sec" data-type="num" style="width:76px"> s <span class="muted small">– najpierw hamuje do zera</span>`;
+    case 'driveFor': return `<input type="number" min="1" max="300" step="5" value="${s.kmh ?? 20}" data-path="${p}.kmh" data-type="num" style="width:76px"> km/h ${sel('dir', [['fwd', 'naprzód ▶'], ['back', '◀ wstecz'], ['same', 'bez zmiany kierunku']], s.dir || 'back')} przez <input type="number" min="0.5" step="0.5" value="${s.sec ?? 3}" data-path="${p}.sec" data-type="num" style="width:70px"> s, potem stop`;
     case 'fn': {
       const fns = Array.from({ length: 29 }, (_, n) => [n, `F${n}${loco?.fnNames?.[n] ? ' – ' + loco.fnNames[n] : ''}`]);
       return `${sel('fn', fns, s.fn ?? 0, 'int')} ${sel('mode', [['pulse', 'włącz na chwilę'], ['on', 'włącz'], ['off', 'wyłącz']], s.mode || 'pulse')}${(s.mode || 'pulse') === 'pulse' ? ` <input type="number" min="0.5" step="0.5" value="${s.sec ?? 1.5}" data-path="${p}.sec" data-type="num" style="width:64px"> s` : ''}`;
@@ -1084,6 +1090,7 @@ function renderAuto() {
         <label class="f" title="Czas od decyzji programu do reakcji dekodera (sieć, centralka, dekoder)">Opóźnienie reakcji [ms]<input type="number" min="0" max="2000" value="${s.latencyMs ?? 150}" data-path="settings.latencyMs" data-type="int"></label>
         <label class="f">Domyślny margines [cm]<input type="number" min="0" value="${s.stopMargin ?? 10}" data-path="settings.stopMargin" data-type="num"></label>
         <label class="chk" style="margin-bottom:8px" title="Pociąg zatrzyma się przed końcem odcinka, jeśli następny odcinek na jego drodze jest zajęty przez inny pociąg"><input type="checkbox" ${s.blockProtection !== false ? 'checked' : ''} data-path="settings.blockProtection"> Blokada odcinków (nie wjeżdżaj na zajęty odcinek)</label>
+        <label class="chk" style="margin-bottom:8px" title="Scenariusz ani wahadło nie wyprowadzi lokomotywy z odcinka na tor zakończony kozłem lub końcem toru"><input type="checkbox" ${s.deadEndGuard !== false ? 'checked' : ''} data-path="settings.deadEndGuard"> Automatyka: nie wyjeżdżaj na ślepy tor</label>
       </div>
       <div class="note small" style="margin-top:12px">
         <b>Jak działa zatrzymanie przy długich odcinkach:</b> gdy lokomotywa wjeżdża na odcinek z sygnałem STOP, program zna moment wjazdu i jej prędkość w cm/s (z kalibracji).
@@ -1331,9 +1338,9 @@ const ACT = {
       steps: [
         { type: 'drive', kmh: 40, dir: 'fwd' },
         { type: 'stopAt', block: b[0]?.id || '' },
-        { type: 'wait', sec: 30 },
+        { type: 'dwell', sec: 30 },
         { type: 'fn', fn: 2, mode: 'pulse', sec: 1.5 },
-        { type: 'drive', kmh: 40, dir: 'back' },
+        { type: 'driveFor', kmh: 20, dir: 'back', sec: 3 },
       ],
     });
     changed(true);
