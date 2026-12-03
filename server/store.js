@@ -58,7 +58,7 @@ function demoLayout() {
 function normalize(l) {
   l.version = 1;
   l.settings = Object.assign({ mode: 'sim', host: '', port: 21105, gridW: 30, gridH: 18, stopMargin: 10, latencyMs: 150 }, l.settings || {});
-  for (const k of ['tiles', 'blocks', 'locos', 'accessories', 'automations']) if (!Array.isArray(l[k])) l[k] = [];
+  for (const k of ['tiles', 'blocks', 'locos', 'accessories', 'automations', 'routes']) if (!Array.isArray(l[k])) l[k] = [];
   for (const lo of l.locos) {
     lo.address = parseInt(lo.address, 10) || 3;
     lo.steps = lo.steps || 128;

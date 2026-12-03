@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.5.2'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.6.0'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -937,6 +937,29 @@ function renderAcc() {
 // ============================================================
 //  AUTOMATYKA
 // ============================================================
+function routesCard() {
+  const list = L().routes || [];
+  const rows = list.map((r) => {
+    const p = 'routes#' + r.id;
+    const sig = r.signal && accById(r.signal);
+    const aspOpts = sig && Array.isArray(sig.aspects) && sig.aspects.length
+      ? `<select data-path="${p}.aspect"><option value="auto" ${!r.aspect || r.aspect === 'auto' ? 'selected' : ''}>automatycznie (${r.diverging ? 'Hp2' : 'Hp1'})</option>${sig.aspects.map((x, i) => `<option value="${i}" ${String(r.aspect) === String(i) ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>`
+      : '<span class="muted small">—</span>';
+    return `<tr>
+      <td><input type="text" value="${esc(r.name)}" data-path="${p}.name"></td>
+      <td><select data-path="${p}.signal" data-re><option value="">bez semafora</option>${L().accessories.filter((a) => a.type === 'signal').map((a) => `<option value="${a.id}" ${a.id === r.signal ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></td>
+      <td>${aspOpts}</td>
+      <td>${(r.sets || []).map((s) => `${esc(accById(s.acc)?.name || '?')}: ${s.state ? 'poz. 2' : 'poz. 1'}`).join('<br>') || '<span class="muted">brak zwrotnic</span>'}</td>
+      <td><label class="chk small" title="Po dojeździe pociągu na tor docelowy trasa się zwalnia, a semafor wraca na STOP"><input type="checkbox" ${r.autoRelease !== false ? 'checked' : ''} data-path="${p}.autoRelease"> auto</label></td>
+      <td><button class="btn sm danger" data-act="route-del" data-id="${r.id}">${ic('trash')}</button></td></tr>`;
+  }).join('');
+  return `<section class="card">
+    <div class="card-h"><h2>${ic('route')}Trasy (drogi przebiegu)</h2></div>
+    ${list.length ? `<div class="tscroll"><table class="t"><thead><tr><th>Nazwa</th><th>Semafor</th><th>Obraz</th><th>Zwrotnice</th><th>Zwolnij po dojeździe</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+    <p class="hint">Nową trasę tworzysz na pulpicie: okno „Trasy” → „Nowa trasa”, potem klikasz tor początkowy i docelowy. Program sam wylicza ustawienie zwrotnic i obraz semafora (Hp2, gdy droga prowadzi przez rozjazd w bok).</p>
+  </section>`;
+}
+
 function renderAuto() {
   const s = L().settings;
   const cards = L().automations.map((a) => {
@@ -975,6 +998,7 @@ function renderAuto() {
         Jeśli w trakcie zmienisz prędkość, program przeliczy moment hamowania. Jeśli pociąg wjedzie na następny odcinek przed zatrzymaniem, dostanie natychmiastowy STOP.
       </div>
     </section>
+    ${routesCard()}
     <div class="card-h" style="margin:4px 0 -4px"><h2>Wahadła (jazda tam i z powrotem)</h2><button class="btn pri" data-act="sh-add">${ic("plus")}Dodaj wahadło</button></div>
     ${cards || '<div class="card empty">Brak automatyk. Wahadło jeździ lokomotywą między dwoma odcinkami krańcowymi z postojem na każdym z nich.</div>'}
   </div>`;
@@ -1199,6 +1223,7 @@ const ACT = {
   },
 
   // automatyka
+  'route-del': (el) => { if (!confirm('Usunąć trasę?')) return; L().routes = (L().routes || []).filter((r) => r.id !== el.dataset.id); changed(true); },
   'sh-add': () => {
     const b = L().blocks;
     L().automations.push({ id: uid('w'), type: 'shuttle', name: `Wahadło ${L().automations.length + 1}`, loco: L().locos[0]?.address, blockA: b[0]?.id || '', blockB: b[1]?.id || '', dirToB: true, step: 40, wait: 10 });

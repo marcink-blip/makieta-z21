@@ -159,6 +159,18 @@ const Render = (() => {
       }
       if (o.sel) s += `<rect x="${o.sel.x * C + 1}" y="${o.sel.y * C + 1}" width="${C - 2}" height="${C - 2}" rx="4" class="selrect"/>`;
     }
+    // ustawione trasy (zielone) i podgląd nowej trasy
+    const drawPath = (path, cls) => {
+      for (const p of path || []) {
+        const t = layout.tiles.find((q) => q.x === p.x && q.y === p.y);
+        const r = t && T.tileRoutes(t)[p.r];
+        if (r && r.length === 2) s += `<path d="${routeD(p.x * C + C / 2, p.y * C + C / 2, C / 2, r)}" class="${cls}"/>`;
+      }
+    };
+    for (const path of o.routes || []) drawPath(path, 'routeon');
+    if (o.preview) drawPath(o.preview, 'routeprev');
+    if (o.pickFrom) s += `<circle cx="${o.pickFrom.x * C + C / 2}" cy="${o.pickFrom.y * C + C / 2}" r="${C * 0.22}" class="pickdot"/>`;
+
     // etykiety odcinków i lokomotyw
     const anchors = blockAnchors(layout);
     const cab = (typeof ICONS !== 'undefined' && ICONS.cab) || '';

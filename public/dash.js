@@ -14,6 +14,7 @@ const WTYPES = {
   log: { title: 'Zdarzenia', icon: 'list', desc: 'Dziennik zdarzeń' },
   auto: { title: 'Automatyka', icon: 'auto', desc: 'Wahadła: start i stop' },
   status: { title: 'Centralka', icon: 'router', desc: 'Prąd, napięcie, zasilanie toru' },
+  routes: { title: 'Trasy', icon: 'route', desc: 'Drogi przebiegu: ustawianie jednym kliknięciem' },
 };
 const DOCKS = [['left', 'Lewa kolumna'], ['right', 'Prawa kolumna'], ['bottom', 'Dół']];
 
@@ -25,6 +26,7 @@ function defaultDash() {
       { id: 'w2', type: 'locos', dock: 'right', min: false },
       { id: 'w3', type: 'turnouts', dock: 'right', min: true },
       { id: 'w4', type: 'signals', dock: 'right', min: true },
+      { id: 'w5', type: 'routes', dock: 'right', min: false },
     ],
   };
 }
@@ -96,6 +98,7 @@ function renderPanel() {
           <button class="btn" data-act="win-menu">${ic('layers')}Okna</button>
         </div>
       </div>
+      <div id="routeBar" class="routebar"></div>
       <div id="panelSvg" class="plan-host"></div>
     </section>
   </div>`;
@@ -136,7 +139,9 @@ function mountPanel() {
 function livePanel() {
   const host = $('#panelSvg');
   if (!host || !S.st) return;
-  host.innerHTML = Render.svg(L(), S.st, { mode: 'panel', C: 40, vb: planVB() });
+  const active = Object.keys(S.st.routes || {}).map((id) => (L().routes || []).find((r) => r.id === id)).filter(Boolean).map((r) => r.path);
+  host.innerHTML = Render.svg(L(), S.st, { mode: 'panel', C: 40, vb: planVB(), routes: active, preview: S.routePick?.path, pickFrom: S.routePick?.from });
+  drawRouteBar();
   for (const w of D().wins) fillWin(w, false);
   if (S.pop) drawPop();
 }
@@ -219,7 +224,55 @@ function fillWin(w, fresh) {
   if (box.__html !== html) { box.innerHTML = html; box.__html = html; }
 }
 
+// ---------- tworzenie trasy kliknięciem na planie ----------
+function routePickClick(t) {
+  const rp = S.routePick;
+  if (!t || !Track.tileRoutes(t).some((r) => r.length === 2)) { toast('Kliknij tor (nie napis ani peron)', 'err'); return; }
+  if (rp.step === 'from' || rp.path) {
+    S.routePick = { step: 'to', from: { x: t.x, y: t.y } };
+  } else {
+    const idx = Track.indexTiles(L().tiles);
+    const path = Track.findPath(L().tiles, idx, rp.from, { x: t.x, y: t.y });
+    if (!path) { toast('Między tymi torami nie ma połączenia', 'err'); return; }
+    const { sets, diverging } = Track.pathSettings(idx, path);
+    const toT = tileAt(t.x, t.y);
+    const fromT = tileAt(rp.from.x, rp.from.y);
+    // podpowiedź semafora: semafor stojący na drodze albo chroniący odcinek startowy
+    const onPath = path.map((p) => tileAt(p.x, p.y)).filter((q) => q && q.type === 'signal' && q.acc).map((q) => q.acc);
+    const sig = onPath[0] || (fromT.block && L().accessories.find((a) => a.type === 'signal' && a.block === fromT.block)?.id) || '';
+    const name = `${fromT.block ? blockName(fromT.block) : 'Tor'} → ${toT.block ? blockName(toT.block) : 'tor ' + t.x + ',' + t.y}`;
+    S.routePick = { step: 'done', from: rp.from, to: { x: t.x, y: t.y }, path, sets, diverging, toBlock: toT.block || null, signal: sig, name };
+  }
+  livePanel();
+}
+
+function drawRouteBar() {
+  const bar = $('#routeBar');
+  if (!bar) return;
+  const rp = S.routePick;
+  if (!rp) { bar.innerHTML = ''; return; }
+  if (rp.step === 'from') bar.innerHTML = `${ic('route')}<b>Nowa trasa:</b> kliknij na planie tor, na którym trasa się zaczyna. <button class="btn sm" data-act="route-cancel">Anuluj</button>`;
+  else if (rp.step === 'to') bar.innerHTML = `${ic('route')}<b>Nowa trasa:</b> teraz kliknij tor docelowy. <button class="btn sm" data-act="route-cancel">Anuluj</button>`;
+  else {
+    if (bar.contains(document.activeElement)) return;
+    const sigs = L().accessories.filter((a) => a.type === 'signal');
+    bar.innerHTML = `${ic('route')}<b>Trasa:</b> ${rp.sets.length} ${rp.sets.length === 1 ? 'napęd' : 'napędów'} · ${rp.diverging ? 'przez rozjazd w bok (Hp2)' : 'na wprost (Hp1)'}
+      <input type="text" id="routeName" value="${esc(rp.name)}">
+      <select id="routeSig"><option value="">bez semafora</option>${sigs.map((a) => `<option value="${a.id}" ${a.id === rp.signal ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
+      <button class="btn pri sm" data-act="route-save">${ic('check')}Zapisz trasę</button>
+      <button class="btn sm" data-act="route-cancel">Anuluj</button>`;
+  }
+}
+
 const WBODY = {
+  routes() {
+    const list = L().routes || [];
+    const act = S.st?.routes || {};
+    return `<div class="wlist">${list.map((r) => `<div class="arow"><span class="dot ${act[r.id] ? 'g' : ''}"></span>
+        <span class="nm">${esc(r.name)}<small>${(r.sets || []).length} napędów${r.signal ? ' · ' + esc(accById(r.signal)?.name || '') : ''}${r.diverging ? ' · Hp2' : ''}</small></span>
+        ${act[r.id] ? `<button class="chip red" data-act="route-release" data-id="${r.id}">Zwolnij</button>` : `<button class="chip green" data-act="route-set" data-id="${r.id}">Ustaw</button>`}</div>`).join('') || '<div class="empty small">Brak tras.</div>'}</div>
+      <div class="row2" style="grid-template-columns:1fr"><button class="btn" data-act="route-new">${ic('plus')}Nowa trasa (kliknij na planie)</button></div>`;
+  },
   locos() {
     const st = S.st || {};
     const sel = D().wins.find((w) => w.type === 'throttle')?.loco;
@@ -433,6 +486,7 @@ function onPanelClick(e) {
   const svg = $('#panelSvg svg');
   const c = svg && cellAt(svg, e);
   const t = c && tileAt(c.x, c.y);
+  if (S.routePick) { routePickClick(t); return; }
   if (!t) { closePop(); return; }
   const def = Track.TYPES[t.type];
   if (t.type === 'dslip' && t.acc && t.acc2) {
@@ -663,6 +717,21 @@ const DASH_ACT = {
     if (t) setSlipRoute(t, Number(el.dataset.r));
   },
   'set-orient': (el) => cmd({ cmd: 'set_orient', addr: Number(el.dataset.addr), block: S.pop.block, towards: el.dataset.side }),
+  'route-new': () => { S.routePick = { step: 'from' }; closePop(); livePanel(); },
+  'route-cancel': () => { S.routePick = null; livePanel(); },
+  'route-save': () => {
+    const rp = S.routePick;
+    if (!rp || !rp.path) return;
+    L().routes = L().routes || [];
+    L().routes.push({ id: 'r' + Date.now().toString(36), name: $('#routeName').value || rp.name, from: rp.from, to: rp.to, path: rp.path, sets: rp.sets, diverging: rp.diverging, toBlock: rp.toBlock, signal: $('#routeSig').value || null, aspect: 'auto', autoRelease: true });
+    S.routePick = null;
+    changed(false);
+    if (!D().wins.some((w) => w.type === 'routes')) { D().wins.push({ id: 'w' + Date.now().toString(36), type: 'routes', dock: 'right', min: false }); saveDash(); }
+    render();
+    toast('Zapisano trasę', 'ok');
+  },
+  'route-set': async (el) => { await saveNow(); cmd({ cmd: 'route_set', id: el.dataset.id }); },
+  'route-release': (el) => cmd({ cmd: 'route_release', id: el.dataset.id }),
   pz: (el) => {
     const z = el.dataset.z;
     if (z === 'fit') { S.view = null; livePanel(); } else zoomAt(z === 'in' ? 1.3 : 1 / 1.3);

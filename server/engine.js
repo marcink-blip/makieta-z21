@@ -357,6 +357,10 @@ class Engine extends EventEmitter {
       return;
     }
     rb.since = now;
+    for (const rid of Object.keys(this.rt.routes || {})) {
+      const r = this._route(rid);
+      if (r && r.toBlock === bid && r.autoRelease !== false) setTimeout(() => this.releaseRoute(rid, 'pociąg dojechał'), 1500);
+    }
     // Przy RailCom czekamy chwilę na adres lokomotywy, potem zgadujemy z sąsiedztwa.
     const wait = sensor && sensor.hasRailcom ? 450 : 0;
     setTimeout(() => {
@@ -818,6 +822,74 @@ class Engine extends EventEmitter {
     for (const lr of Object.values(this.rt.locos)) if (lr.block === bid || (lr.limit && lr.limit.block === bid)) this._recheckLimit(lr.address);
   }
 
+  // ---------- trasy ----------
+  _route(id) { return (this.layout.routes || []).find((r) => r.id === id); }
+
+  setRoute(id) {
+    const r = this._route(id);
+    if (!r) throw new Error('Nie ma takiej trasy');
+    // trasa musi pasować do obecnego planu
+    for (const p of r.path || []) {
+      const t = this.tileIdx.get(Track.key(p.x, p.y));
+      if (!t || !Track.tileRoutes(t)[p.r]) throw new Error(`Trasa „${r.name}” nie pasuje do obecnego planu – utwórz ją ponownie`);
+    }
+    const { sets, diverging } = Track.pathSettings(this.tileIdx, r.path);
+    // konflikt z inną ustawioną trasą (ta sama zwrotnica w innym położeniu)
+    for (const [oid, o] of Object.entries(this.rt.routes || {})) {
+      if (oid === id || !o) continue;
+      const other = this._route(oid);
+      if (!other) continue;
+      const os = Track.pathSettings(this.tileIdx, other.path).sets;
+      const clash = sets.find((s) => os.some((x) => x.acc === s.acc && x.state !== s.state));
+      if (clash) throw new Error(`Konflikt z ustawioną trasą „${other.name}” (${this.layout.accessories.find((a) => a.id === clash.acc)?.name}). Najpierw ją zwolnij.`);
+    }
+    if (r.toBlock && this.rt.blocks[r.toBlock]?.occupied && !r.allowOccupied) {
+      throw new Error(`Tor docelowy „${this._block(r.toBlock)?.name}” jest zajęty`);
+    }
+    this.rt.routes = this.rt.routes || {};
+    this.rt.routes[id] = { active: true, setAt: Date.now(), diverging };
+    this._routeSetting = true;
+    for (const s of sets) this.setAcc(s.acc, s.state); // zawsze wysyłamy – makieta mogła być przestawiona ręcznie
+    this._routeSetting = false;
+    const sig = r.signal && this.layout.accessories.find((a) => a.id === r.signal);
+    if (sig) {
+      if (this._hasAspects(sig)) {
+        let idx = r.aspect;
+        if (idx === undefined || idx === null || idx === 'auto') {
+          const slow = sig.aspects.findIndex((x) => x.look === 'slow' || /hp ?2|ogranicz/i.test(x.name || ''));
+          idx = diverging && slow >= 0 ? slow : Number(sig.goAspect ?? 1);
+        }
+        this.setAspect(sig.id, Number(idx));
+      } else this.setAcc(sig.id, 1);
+    }
+    this.log('ok', `Trasa „${r.name}” ustawiona${sig ? ` – ${sig.name}: ${diverging ? 'jazda przez rozjazd w bok' : 'jazda'}` : ''}`);
+    this.emitState();
+  }
+
+  releaseRoute(id, why) {
+    const r = this._route(id);
+    if (!this.rt.routes || !this.rt.routes[id]) return;
+    delete this.rt.routes[id];
+    const sig = r && r.signal && this.layout.accessories.find((a) => a.id === r.signal);
+    if (sig && r.signalBack !== false) {
+      if (this._hasAspects(sig)) this.setAspect(sig.id, Number(sig.stopAspect ?? 0));
+      else this.setAcc(sig.id, 0);
+    }
+    this.log('info', `Trasa „${r ? r.name : id}” zwolniona${why ? ' (' + why + ')' : ''}`);
+    this.emitState();
+  }
+
+  // ręczne przestawienie zwrotnicy z ustawionej trasy zwalnia tę trasę
+  _routeAccChanged(accId, state) {
+    if (this._routeSetting || !this.rt.routes) return;
+    for (const id of Object.keys(this.rt.routes)) {
+      const r = this._route(id);
+      if (!r) continue;
+      const s = Track.pathSettings(this.tileIdx, r.path).sets.find((x) => x.acc === accId);
+      if (s && s.state !== state) this.releaseRoute(id, 'przestawiono zwrotnicę');
+    }
+  }
+
   setAspect(id, idx) {
     const a = this.layout.accessories.find((x) => x.id === id);
     if (!a || !this._hasAspects(a)) throw new Error('Ten semafor nie ma zdefiniowanych obrazów');
@@ -836,6 +908,7 @@ class Engine extends EventEmitter {
     if (!a) throw new Error('Nie ma takiego akcesorium');
     state = state ? 1 : 0;
     this.rt.acc[id] = state;
+    if (a.type === 'turnout') this._routeAccChanged(id, state);
     if (a.type === 'signal') this._sendSignalState(a, state);
     else this.z21.setTurnout(a.address, state ^ (a.invert ? 1 : 0));
     if (a.type === 'signal' && a.block) this._setBlockStop(a.block, state === 0, true);
@@ -1074,6 +1147,8 @@ class Engine extends EventEmitter {
       }
       case 'acc': this.setAcc(c.id, c.state); return {};
       case 'aspect': this.setAspect(c.id, c.idx); return {};
+      case 'route_set': this.setRoute(c.id); return {};
+      case 'route_release': this.releaseRoute(c.id, 'ręcznie'); return {};
       case 'set_orient': this.setOrient(addr, c.block, c.towards === 'A' ? 'A' : 'B'); return {};
       case 'acc_raw': this.z21.setTurnout(Number(c.address), Number(c.out) ? 1 : 0); return {};
       case 'block_stop': this.setBlockStop(c.block, !!c.stop); return {};
@@ -1162,6 +1237,7 @@ class Engine extends EventEmitter {
       locos,
       acc: this.rt.acc,
       aspect: this.rt.aspect || {},
+      routes: this.rt.routes || {},
       sensors: this.rt.sensors,
       simSensors: this.simSensors,
       shuttles,

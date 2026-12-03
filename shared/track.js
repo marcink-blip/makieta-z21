@@ -131,6 +131,70 @@
     return { axis, ends };
   }
 
+  // ---------- trasy (drogi przebiegu) ----------
+  // Najkrótsza droga po torach z pola `from` do pola `to`. Wynik: [{x, y, r}] – r = indeks trasy w kafelku.
+  function findPath(tiles, idx, from, to) {
+    const A = idx.get(key(from.x, from.y));
+    const Z = idx.get(key(to.x, to.y));
+    if (!A || !Z || A === Z) return null;
+    const q = [];
+    const prev = new Map();
+    tileRoutes(A).forEach((r, ri) => {
+      if (r.length < 2) return;
+      for (const e of r) {
+        const n = neighbor(A, e, idx);
+        if (!n) continue;
+        const k = key(n.tile.x, n.tile.y) + ':' + n.dir;
+        if (!prev.has(k)) { prev.set(k, { pk: null, x: A.x, y: A.y, r: ri }); q.push(n); }
+      }
+    });
+    while (q.length) {
+      const { tile, dir } = q.shift();
+      const k = key(tile.x, tile.y) + ':' + dir;
+      const rs = tileRoutes(tile);
+      if (tile === Z) {
+        const path = [{ x: tile.x, y: tile.y, r: Math.max(0, rs.findIndex((r) => r.includes(dir))) }];
+        let p = prev.get(k);
+        while (p) { path.unshift({ x: p.x, y: p.y, r: p.r }); p = p.pk ? prev.get(p.pk) : null; }
+        return path;
+      }
+      rs.forEach((r, ri) => {
+        if (r.length < 2 || !r.includes(dir)) return;
+        const out = r[0] === dir ? r[1] : r[0];
+        const n = neighbor(tile, out, idx);
+        if (!n) return;
+        const nk = key(n.tile.x, n.tile.y) + ':' + n.dir;
+        if (!prev.has(nk)) { prev.set(nk, { pk: k, x: tile.x, y: tile.y, r: ri }); q.push(n); }
+      });
+    }
+    return null;
+  }
+
+  // Jak ustawić zwrotnice dla drogi: [{acc, state}] + czy droga prowadzi przez rozjazd „w bok”.
+  function pathSettings(idx, path) {
+    const sets = [];
+    let diverging = false;
+    for (const p of path) {
+      const t = idx.get(key(p.x, p.y));
+      if (!t) continue;
+      const def = TYPES[t.type];
+      if (!def || def.acc !== 'turnout' || !t.acc) continue;
+      if (t.type === 'dslip' && t.acc2) {
+        const [a, b] = dslipStates(t, p.r);
+        sets.push({ acc: t.acc, state: a }, { acc: t.acc2, state: b });
+        if (p.r >= 2) diverging = true;
+      } else if (def.states) {
+        const s = Math.max(0, def.states.findIndex((set) => set.includes(p.r)));
+        sets.push({ acc: t.acc, state: s });
+        if (s === 1) diverging = true;
+      } else {
+        sets.push({ acc: t.acc, state: p.r });
+        if (p.r === 1 || t.type === 'turnoutY') diverging = true;
+      }
+    }
+    return { sets, diverging };
+  }
+
   // Następny odcinek na drodze pociągu: wyjazd końcem `side` odcinka `bid`, dalej po torach
   // zgodnie z położeniem zwrotnic (accState(tile) → [s1, s2]). Zwraca id odcinka albo null.
   function nextBlock(tiles, idx, bid, side, accState) {
@@ -210,5 +274,5 @@
     return tile.swap ? [b, a] : [a, b];
   }
 
-  return { DX, DY, TYPES, key, activeRoutes, dslipStates, blockEnds, endReaches, nextBlock, DSLIP2, DSLIP2_INV, tileRoutes, tileEnds, indexTiles, neighbor, exitsFrom, blockGraph, openEnds };
+  return { DX, DY, TYPES, key, activeRoutes, dslipStates, blockEnds, endReaches, nextBlock, findPath, pathSettings, DSLIP2, DSLIP2_INV, tileRoutes, tileEnds, indexTiles, neighbor, exitsFrom, blockGraph, openEnds };
 });
