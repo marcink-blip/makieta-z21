@@ -229,7 +229,7 @@ function routePickClick(t) {
   const rp = S.routePick;
   if (!t || !Track.tileRoutes(t).some((r) => r.length === 2)) { toast('Kliknij tor (nie napis ani peron)', 'err'); return; }
   if (rp.step === 'from' || rp.path) {
-    S.routePick = { step: 'to', from: { x: t.x, y: t.y } };
+    S.routePick = { step: 'to', from: { x: t.x, y: t.y }, editId: rp.editId };
   } else {
     const idx = Track.indexTiles(L().tiles);
     const path = Track.findPath(L().tiles, idx, rp.from, { x: t.x, y: t.y });
@@ -241,7 +241,8 @@ function routePickClick(t) {
     const onPath = path.map((p) => tileAt(p.x, p.y)).filter((q) => q && q.type === 'signal' && q.acc).map((q) => q.acc);
     const sig = onPath[0] || (fromT.block && L().accessories.find((a) => a.type === 'signal' && a.block === fromT.block)?.id) || '';
     const name = `${fromT.block ? blockName(fromT.block) : 'Tor'} → ${toT.block ? blockName(toT.block) : 'tor ' + t.x + ',' + t.y}`;
-    S.routePick = { step: 'done', from: rp.from, to: { x: t.x, y: t.y }, path, sets, diverging, toBlock: toT.block || null, signal: sig, name };
+    const old = rp.editId && (L().routes || []).find((x) => x.id === rp.editId);
+    S.routePick = { step: 'done', editId: rp.editId, from: rp.from, to: { x: t.x, y: t.y }, path, sets, diverging, toBlock: toT.block || null, signal: old ? old.signal || '' : sig, name: old ? old.name : name };
   }
   livePanel();
 }
@@ -251,7 +252,7 @@ function drawRouteBar() {
   if (!bar) return;
   const rp = S.routePick;
   if (!rp) { bar.innerHTML = ''; return; }
-  if (rp.step === 'from') bar.innerHTML = `${ic('route')}<b>Nowa trasa:</b> kliknij na planie tor, na którym trasa się zaczyna. <button class="btn sm" data-act="route-cancel">Anuluj</button>`;
+  if (rp.step === 'from') bar.innerHTML = `${ic('route')}<b>${rp.editId ? 'Nowa droga dla trasy' : 'Nowa trasa'}:</b> kliknij na planie tor, na którym trasa się zaczyna. <button class="btn sm" data-act="route-cancel">Anuluj</button>`;
   else if (rp.step === 'to') bar.innerHTML = `${ic('route')}<b>Nowa trasa:</b> teraz kliknij tor docelowy. <button class="btn sm" data-act="route-cancel">Anuluj</button>`;
   else {
     if (bar.contains(document.activeElement)) return;
@@ -259,7 +260,7 @@ function drawRouteBar() {
     bar.innerHTML = `${ic('route')}<b>Trasa:</b> ${rp.sets.length} ${rp.sets.length === 1 ? 'napęd' : 'napędów'} · ${rp.diverging ? 'przez rozjazd w bok (Hp2)' : 'na wprost (Hp1)'}
       <input type="text" id="routeName" value="${esc(rp.name)}">
       <select id="routeSig"><option value="">bez semafora</option>${sigs.map((a) => `<option value="${a.id}" ${a.id === rp.signal ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
-      <button class="btn pri sm" data-act="route-save">${ic('check')}Zapisz trasę</button>
+      <button class="btn pri sm" data-act="route-save">${ic('check')}${rp.editId ? 'Zapisz zmiany' : 'Zapisz trasę'}</button>
       <button class="btn sm" data-act="route-cancel">Anuluj</button>`;
   }
 }
@@ -270,7 +271,8 @@ const WBODY = {
     const act = S.st?.routes || {};
     return `<div class="wlist">${list.map((r) => `<div class="arow"><span class="dot ${act[r.id] ? 'g' : ''}"></span>
         <span class="nm">${esc(r.name)}<small>${act[r.id]?.detour ? '<b style="color:var(--yellow)">objazd</b> · ' : ''}${(r.sets || []).length} napędów${r.signal ? ' · ' + esc(accById(r.signal)?.name || '') : ''}${r.diverging ? ' · Hp2' : ''}</small></span>
-        ${act[r.id] ? `<button class="chip red" data-act="route-release" data-id="${r.id}">Zwolnij</button>` : `<button class="chip green" data-act="route-set" data-id="${r.id}">Ustaw</button>`}</div>`).join('') || '<div class="empty small">Brak tras.</div>'}</div>
+        ${act[r.id] ? `<button class="chip red" data-act="route-release" data-id="${r.id}">Zwolnij</button>` : `<button class="chip green" data-act="route-set" data-id="${r.id}">Ustaw</button>`}
+        <button class="wb" data-act="route-menu" data-id="${r.id}" title="Edytuj / usuń">${ic('more')}</button></div>`).join('') || '<div class="empty small">Brak tras.</div>'}</div>
       <div class="row2" style="grid-template-columns:1fr"><button class="btn" data-act="route-new">${ic('plus')}Nowa trasa (kliknij na planie)</button></div>`;
   },
   locos() {
@@ -717,13 +719,63 @@ const DASH_ACT = {
     if (t) setSlipRoute(t, Number(el.dataset.r));
   },
   'set-orient': (el) => cmd({ cmd: 'set_orient', addr: Number(el.dataset.addr), block: S.pop.block, towards: el.dataset.side }),
+  'route-menu': (el) => {
+    const r = (L().routes || []).find((x) => x.id === el.dataset.id);
+    if (!r) return;
+    if (S.menuFor === el) return closeMenu();
+    S.menuRoute = r.id;
+    const sigs = L().accessories.filter((a) => a.type === 'signal');
+    openMenu(el, `<div class="mh">${esc(r.name)}</div>
+      <button class="mi" data-act="route-rename">${ic('edit')}<span>Zmień nazwę</span></button>
+      <button class="mi" data-act="route-repath">${ic('route')}<span>Wyznacz drogę od nowa<small>kliknij na planie tor początkowy i docelowy</small></span></button>
+      <div class="msep"></div><div class="mh">Semafor trasy</div>
+      <button class="mi ${!r.signal ? 'cur' : ''}" data-act="route-sig" data-sig="">${ic('x')}<span>bez semafora</span>${!r.signal ? ic('check', 'mi-r') : ''}</button>
+      ${sigs.map((a) => `<button class="mi ${r.signal === a.id ? 'cur' : ''}" data-act="route-sig" data-sig="${a.id}">${ic('signal')}<span>${esc(a.name)}</span>${r.signal === a.id ? ic('check', 'mi-r') : ''}</button>`).join('')}
+      <div class="msep"></div>
+      <button class="mi" data-act="tab" data-tab="auto">${ic('sliders')}<span>Więcej ustawień<small>obraz semafora, auto-zwalnianie, objazd</small></span></button>
+      <button class="mi danger" data-act="route-delete">${ic('trash')}<span>Usuń trasę</span></button>`);
+  },
+  'route-rename': () => {
+    const r = (L().routes || []).find((x) => x.id === S.menuRoute);
+    closeMenu();
+    const n = r && prompt('Nazwa trasy:', r.name);
+    if (n) { r.name = n; changed(false); render(); }
+  },
+  'route-sig': (el) => {
+    const r = (L().routes || []).find((x) => x.id === S.menuRoute);
+    closeMenu();
+    if (!r) return;
+    if (el.dataset.sig) r.signal = el.dataset.sig; else delete r.signal;
+    r.aspect = 'auto';
+    changed(false); render();
+  },
+  'route-repath': () => {
+    const r = (L().routes || []).find((x) => x.id === S.menuRoute);
+    closeMenu();
+    if (!r) return;
+    if (S.st?.routes?.[r.id]) cmd({ cmd: 'route_release', id: r.id });
+    S.routePick = { step: 'from', editId: r.id };
+    livePanel();
+  },
+  'route-delete': async () => {
+    const r = (L().routes || []).find((x) => x.id === S.menuRoute);
+    closeMenu();
+    if (!r || !confirm(`Usunąć trasę „${r.name}”?`)) return;
+    if (S.st?.routes?.[r.id]) await cmd({ cmd: 'route_release', id: r.id });
+    L().routes = L().routes.filter((x) => x.id !== r.id);
+    changed(false); render();
+    toast('Usunięto trasę', 'ok');
+  },
   'route-new': () => { S.routePick = { step: 'from' }; closePop(); livePanel(); },
   'route-cancel': () => { S.routePick = null; livePanel(); },
   'route-save': () => {
     const rp = S.routePick;
     if (!rp || !rp.path) return;
     L().routes = L().routes || [];
-    L().routes.push({ id: 'r' + Date.now().toString(36), name: $('#routeName').value || rp.name, from: rp.from, to: rp.to, path: rp.path, sets: rp.sets, diverging: rp.diverging, toBlock: rp.toBlock, signal: $('#routeSig').value || null, aspect: 'auto', autoRelease: true });
+    const data = { name: $('#routeName').value || rp.name, from: rp.from, to: rp.to, path: rp.path, sets: rp.sets, diverging: rp.diverging, toBlock: rp.toBlock, signal: $('#routeSig').value || null };
+    const old = rp.editId && L().routes.find((x) => x.id === rp.editId);
+    if (old) Object.assign(old, data); // nowa droga dla istniejącej trasy – reszta ustawień zostaje
+    else L().routes.push({ id: 'r' + Date.now().toString(36), ...data, aspect: 'auto', autoRelease: true });
     S.routePick = null;
     changed(false);
     if (!D().wins.some((w) => w.type === 'routes')) { D().wins.push({ id: 'w' + Date.now().toString(36), type: 'routes', dock: 'right', min: false }); saveDash(); }

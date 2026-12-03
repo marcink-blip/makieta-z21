@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.6.1'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.6.2'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -1224,7 +1224,12 @@ const ACT = {
   },
 
   // automatyka
-  'route-del': (el) => { if (!confirm('Usunąć trasę?')) return; L().routes = (L().routes || []).filter((r) => r.id !== el.dataset.id); changed(true); },
+  'route-del': async (el) => {
+    if (!confirm('Usunąć trasę?')) return;
+    if (S.st?.routes?.[el.dataset.id]) await cmd({ cmd: 'route_release', id: el.dataset.id });
+    L().routes = (L().routes || []).filter((r) => r.id !== el.dataset.id);
+    changed(true);
+  },
   'sh-add': () => {
     const b = L().blocks;
     L().automations.push({ id: uid('w'), type: 'shuttle', name: `Wahadło ${L().automations.length + 1}`, loco: L().locos[0]?.address, blockA: b[0]?.id || '', blockB: b[1]?.id || '', dirToB: true, step: 40, wait: 10 });

@@ -508,3 +508,6 @@ kbd { display: inline-block; min-width: 20px; text-align: center; background: va
 .routebar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 14px 8px; padding: 10px 12px; border-radius: 10px; background: var(--blue-soft); border: 1px solid rgba(59, 139, 255, .35); font-size: 13px; }
 .routebar:empty { display: none; }
 .routebar input[type=text] { min-width: 200px; }
+
+.menu .mi.danger { color: #ff7a70; }
+.menu .mi.danger .ic { color: #ff7a70; }
