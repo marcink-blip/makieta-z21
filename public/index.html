@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0e13">
+  <title>Makieta HO</title>
+  <link rel="stylesheet" href="/style.css">
+  <script>try { if (localStorage.getItem('mk_theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch (_) {}</script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 18.5C6 9 12 5.5 21 5.5"/><path d="M7.5 20.5c2-6.5 6-10 13.5-10"/><path d="M6.2 13.6l2.6 1.9M9.2 9.9l2.2 2.4M13 7.4l1.6 2.8M17.3 5.9l.9 3"/></svg></span>
+      <div class="brand-txt"><b>Makieta</b><small>HO · Z21</small></div>
+    </div>
+    <nav id="tabs" class="nav"></nav>
+    <div class="top-right">
+      <span id="trackStat" class="chip hide-md"></span>
+      <span id="connPill" class="conn">…</span>
+      <button id="themeBtn" class="iconbtn" data-act="theme" title="Przełącz jasny / ciemny wygląd"></button>
+      <button id="powerBtn" class="power" data-act="power"></button>
+      <button class="estop" data-act="estop" title="Zatrzymanie awaryjne wszystkich lokomotyw"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7.9 2.5h8.2l5.4 5.4v8.2l-5.4 5.4H7.9l-5.4-5.4V7.9z"/></svg><span>STOP</span></button>
+    </div>
+  </header>
+  <main id="main"></main>
+  <div id="pop" class="pop" hidden></div>
+  <div id="menu" class="menu" hidden></div>
+  <div id="toasts" class="toasts"></div>
+  <script src="/shared/track.js"></script>
+  <script src="/icons.js"></script>
+  <script src="/render.js"></script>
+  <script src="/dash.js"></script>
+  <script src="/presets.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

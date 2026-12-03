@@ -1,0 +1,142 @@
+// Geometria toru – wspólna dla serwera i przeglądarki.
+// Plan to siatka kafelków. Każdy kafelek ma "końce" w 8 kierunkach:
+// 0=N, 1=NE, 2=E, 3=SE, 4=S, 5=SW, 6=W, 7=NW (końce ukośne leżą w narożnikach).
+// Trasa (route) to para końców połączonych torem wewnątrz kafelka.
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.Track = api;
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  const DX = [0, 1, 1, 1, 0, -1, -1, -1];
+  const DY = [-1, -1, 0, 1, 1, 1, 0, -1];
+
+  const TYPES = {
+    straight:   { name: 'Tor prosty', routes: [[0, 4]] },
+    curve:      { name: 'Łuk 45°', routes: [[0, 3]] },
+    curve90:    { name: 'Łuk 90°', routes: [[0, 2]] },
+    turnoutL:   { name: 'Rozjazd lewy', routes: [[0, 4], [0, 3]], acc: 'turnout' },
+    turnoutR:   { name: 'Rozjazd prawy', routes: [[0, 4], [0, 5]], acc: 'turnout' },
+    turnoutY:   { name: 'Rozjazd symetryczny', routes: [[0, 3], [0, 5]], acc: 'turnout' },
+    crossing:   { name: 'Skrzyżowanie 90°', routes: [[0, 4], [2, 6]] },
+    crossing45: { name: 'Skrzyżowanie 45°', routes: [[0, 4], [1, 5]] },
+    // Rozjazdy krzyżowe na geometrii skrzyżowania 45°.
+    // states: które trasy są przejezdne przy jednym napędzie (jeden adres DCC): 0 = na wprost, 1 = łuki
+    sslip:      { name: 'Rozjazd krzyżowy pojedynczy', routes: [[0, 4], [1, 5], [0, 5]], acc: 'turnout', states: [[0, 1], [2]] },
+    dslip:      { name: 'Rozjazd krzyżowy podwójny (angielski)', routes: [[0, 4], [1, 5], [0, 5], [1, 4]], acc: 'turnout', states: [[0, 1], [2, 3]] },
+    buffer:     { name: 'Kozioł oporowy', routes: [[0]] },
+    signal:     { name: 'Semafor', routes: [[0, 4]], acc: 'signal' },
+    platform:   { name: 'Peron', routes: [] },
+    label:      { name: 'Napis', routes: [] },
+  };
+
+  const key = (x, y) => x + ',' + y;
+
+  function tileRoutes(tile) {
+    const def = TYPES[tile.type];
+    if (!def) return [];
+    const r = tile.rot || 0;
+    return def.routes.map((rt) => rt.map((d) => (d + r) % 8));
+  }
+
+  function tileEnds(tile) {
+    const s = new Set();
+    for (const rt of tileRoutes(tile)) for (const d of rt) s.add(d);
+    return [...s];
+  }
+
+  function indexTiles(tiles) {
+    const m = new Map();
+    for (const t of tiles) m.set(key(t.x, t.y), t);
+    return m;
+  }
+
+  // Sąsiad po końcu d: kafelek obok, o ile ma koniec skierowany z powrotem.
+  function neighbor(tile, d, idx) {
+    const t = idx.get(key(tile.x + DX[d], tile.y + DY[d]));
+    if (!t) return null;
+    const back = (d + 4) % 8;
+    if (!tileEnds(t).includes(back)) return null;
+    return { tile: t, dir: back };
+  }
+
+  // Końce, którymi można wyjechać z kafelka po wjeździe końcem `entry`.
+  function exitsFrom(tile, entry) {
+    const out = [];
+    for (const rt of tileRoutes(tile)) {
+      if (rt.length < 2) continue;
+      if (rt[0] === entry) out.push(rt[1]);
+      else if (rt[1] === entry) out.push(rt[0]);
+    }
+    return out;
+  }
+
+  // Graf sąsiedztwa odcinków: { blockId: [sąsiednie blockId] }.
+  // Przechodzi przez kafelki bez odcinka (np. rozjazdy) zgodnie z trasami.
+  function blockGraph(tiles) {
+    const idx = indexTiles(tiles);
+    const adj = {};
+    for (const t of tiles) {
+      if (!t.block) continue;
+      adj[t.block] = adj[t.block] || new Set();
+      for (const d of tileEnds(t)) {
+        const seen = new Set();
+        const stack = [];
+        const n0 = neighbor(t, d, idx);
+        if (n0) stack.push(n0);
+        while (stack.length) {
+          const { tile, dir } = stack.pop();
+          const sk = key(tile.x, tile.y) + ':' + dir;
+          if (seen.has(sk)) continue;
+          seen.add(sk);
+          if (tile.block) {
+            if (tile.block !== t.block) adj[t.block].add(tile.block);
+            continue;
+          }
+          for (const f of exitsFrom(tile, dir)) {
+            const n = neighbor(tile, f, idx);
+            if (n) stack.push(n);
+          }
+        }
+      }
+    }
+    const out = {};
+    for (const k of Object.keys(adj)) out[k] = [...adj[k]];
+    return out;
+  }
+
+  // Niepołączone końce toru (do podświetlenia w edytorze).
+  function openEnds(tiles) {
+    const idx = indexTiles(tiles);
+    const res = [];
+    for (const t of tiles) {
+      for (const d of tileEnds(t)) if (!neighbor(t, d, idx)) res.push({ x: t.x, y: t.y, d });
+    }
+    return res;
+  }
+
+  // Przejezdne trasy zwrotnicy dla stanu napędu s1 (i s2 – drugi napęd rozjazdu podwójnego).
+  // Dwa napędy w rozjeździe podwójnym: s1 wybiera koniec N/NE, s2 koniec S/SW.
+  const DSLIP2 = [[0, 2], [3, 1]];
+  const DSLIP2_INV = [[0, 0], [1, 1], [0, 1], [1, 0]];
+  function activeRoutes(tile, s1, s2) {
+    const def = TYPES[tile.type];
+    if (!def || def.acc !== 'turnout') return null;
+    s1 = s1 ? 1 : 0;
+    if (tile.type === 'dslip' && tile.acc2) {
+      s2 = s2 ? 1 : 0;
+      return [tile.swap ? DSLIP2[s2][s1] : DSLIP2[s1][s2]];
+    }
+    if (def.states) return def.states[Math.min(s1, def.states.length - 1)];
+    return [Math.min(s1, def.routes.length - 1)];
+  }
+
+  // Stany obu napędów potrzebne do ustawienia trasy nr r rozjazdu podwójnego.
+  function dslipStates(tile, r) {
+    const [a, b] = DSLIP2_INV[r];
+    return tile.swap ? [b, a] : [a, b];
+  }
+
+  return { DX, DY, TYPES, key, activeRoutes, dslipStates, DSLIP2, DSLIP2_INV, tileRoutes, tileEnds, indexTiles, neighbor, exitsFrom, blockGraph, openEnds };
+});

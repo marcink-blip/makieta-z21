@@ -1,0 +1,176 @@
+'use strict';
+// Serwer aplikacji: HTTP (interfejs w przeglądarce) + API + zdarzenia na żywo (SSE).
+// Uruchomienie:  node server/index.js   →  http://localhost:8080
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const store = require('./store');
+const { Engine } = require('./engine');
+
+const PORT = Number(process.env.PORT) || 8080;
+const VERSION = '0.5.0'; // musi się zgadzać z APP_VERSION w public/app.js
+const ROOT = path.join(__dirname, '..');
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon' };
+
+const engine = new Engine(store);
+const { execFile } = require('child_process');
+
+// ---------- aktualizacje z GitHuba (git) ----------
+function git(args) {
+  return new Promise((resolve) => {
+    execFile('git', args, { cwd: ROOT, timeout: 60000 }, (err, stdout, stderr) => resolve({ ok: !err, out: (stdout + stderr).trim() }));
+  });
+}
+async function updateCheck() {
+  const inRepo = await git(['rev-parse', '--is-inside-work-tree']);
+  if (!inRepo.ok) return { git: false, version: VERSION, message: 'Aplikacja nie jest pobrana przez git – aktualizacje ręczne.' };
+  const f = await git(['fetch', '--quiet', 'origin']);
+  if (!f.ok) return { git: true, version: VERSION, error: 'Nie można połączyć się z GitHubem: ' + f.out };
+  const behind = await git(['rev-list', '--count', 'HEAD..@{u}']);
+  const log = await git(['log', '--format=%s', 'HEAD..@{u}', '-n', '20']);
+  return { git: true, version: VERSION, behind: Number(behind.out) || 0, changes: log.ok && log.out ? log.out.split('\n') : [], launcher: process.env.MAKIETA_LAUNCHER === '1' };
+}
+async function updateRun(res) {
+  const pull = await git(['pull', '--ff-only']);
+  if (!pull.ok) return json(res, 400, { error: 'Aktualizacja nie powiodła się: ' + pull.out });
+  const launcher = process.env.MAKIETA_LAUNCHER === '1';
+  json(res, 200, { ok: true, out: pull.out, restart: launcher });
+  // uruchomione przez „Start Makieta.command” – kod 75 = skrypt sam uruchomi nową wersję
+  if (launcher) setTimeout(() => { engine.z21.disconnect(); process.exit(75); }, 500);
+}
+const PHOTO_DIR = path.join(ROOT, 'data', 'photos');
+
+// Zdjęcia lokomotyw: POST (surowe bajty obrazu) / DELETE  /api/photo?loco=<id>
+function handlePhoto(req, res, url) {
+  const id = String(url.searchParams.get('loco') || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!id) return json(res, 400, { error: 'Brak identyfikatora lokomotywy' });
+  const removeOld = () => {
+    if (!fs.existsSync(PHOTO_DIR)) return;
+    for (const f of fs.readdirSync(PHOTO_DIR)) if (f.startsWith(id + '-')) fs.unlinkSync(path.join(PHOTO_DIR, f));
+  };
+  if (req.method === 'DELETE') { removeOld(); return json(res, 200, { ok: true }); }
+  if (req.method !== 'POST') return json(res, 405, { error: 'Niedozwolona metoda' });
+  const type = String(req.headers['content-type'] || '');
+  const ext = type.includes('png') ? '.png' : type.includes('webp') ? '.webp' : type.includes('jpeg') || type.includes('jpg') ? '.jpg' : null;
+  if (!ext) return json(res, 400, { error: 'Obsługiwane formaty: JPG, PNG, WebP' });
+  const chunks = [];
+  let size = 0;
+  req.on('data', (c) => {
+    size += c.length;
+    if (size > 8 * 1024 * 1024) { json(res, 413, { error: 'Zdjęcie jest za duże (maks. 8 MB)' }); req.destroy(); return; }
+    chunks.push(c);
+  });
+  req.on('end', () => {
+    if (res.writableEnded) return;
+    fs.mkdirSync(PHOTO_DIR, { recursive: true });
+    removeOld();
+    const file = `${id}-${Date.now().toString(36)}${ext}`;
+    fs.writeFileSync(path.join(PHOTO_DIR, file), Buffer.concat(chunks));
+    json(res, 200, { file });
+  });
+}
+const clients = new Set();
+
+function sse(event, data) {
+  const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of clients) res.write(msg);
+}
+engine.on('state', (s) => sse('state', s));
+engine.on('patch', (p) => sse('patch', p));
+setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 15000);
+
+function json(res, code, obj) {
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(obj));
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 20 * 1024 * 1024) { reject(new Error('Za duże dane')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); }
+      catch (e) { reject(new Error('Niepoprawny JSON')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+function serveStatic(req, res, pathname) {
+  let base = path.join(ROOT, 'public');
+  let rel = pathname === '/' ? '/index.html' : pathname;
+  if (rel.startsWith('/shared/')) { base = path.join(ROOT, 'shared'); rel = rel.slice(7); }
+  const file = path.normalize(path.join(base, decodeURIComponent(rel)));
+  if (!file.startsWith(base + path.sep)) { res.writeHead(403); return res.end(); }
+  fs.readFile(file, (err, data) => {
+    if (err) { res.writeHead(404); return res.end('Nie znaleziono'); }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.end(data);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  const p = url.pathname;
+  try {
+    if (p === '/api/layout' && req.method === 'GET') return json(res, 200, engine.layout);
+    if (p === '/api/layout' && req.method === 'PUT') {
+      const body = await readBody(req);
+      if (!body || !Array.isArray(body.tiles) || !Array.isArray(body.blocks)) return json(res, 400, { error: 'Niepoprawny projekt' });
+      engine.setLayout(body);
+      return json(res, 200, { ok: true });
+    }
+    if (p === '/api/demo' && req.method === 'GET') return json(res, 200, store.normalize(store.demoLayout()));
+    if (p === '/api/state') return json(res, 200, engine.snapshot());
+    if (p === '/api/events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+      res.write(`event: state\ndata: ${JSON.stringify(engine.snapshot())}\n\n`);
+      clients.add(res);
+      req.on('close', () => clients.delete(res));
+      return;
+    }
+    if (p === '/api/cmd' && req.method === 'POST') {
+      const body = await readBody(req);
+      const out = await engine.command(body);
+      return json(res, 200, out || {});
+    }
+    if (p === '/api/version') return json(res, 200, { version: VERSION });
+    if (p === '/api/update/check') return json(res, 200, await updateCheck());
+    if (p === '/api/update' && req.method === 'POST') return updateRun(res);
+    if (p === '/api/photo') return handlePhoto(req, res, url);
+    if (p.startsWith('/photos/')) {
+      const f = path.basename(decodeURIComponent(p.slice(8)));
+      return fs.readFile(path.join(PHOTO_DIR, f), (err, data) => {
+        if (err) { res.writeHead(404); return res.end(); }
+        res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'public, max-age=31536000, immutable' });
+        res.end(data);
+      });
+    }
+    if (p === '/api/export') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': 'attachment; filename="makieta.json"' });
+      return res.end(JSON.stringify(engine.layout, null, 2));
+    }
+    if (p.startsWith('/api/')) return json(res, 404, { error: 'Nieznany adres API' });
+    return serveStatic(req, res, p);
+  } catch (e) {
+    return json(res, 400, { error: e.message });
+  }
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`\n  Makieta HO – sterowanie Z21 (wersja ${VERSION})`);
+  console.log(`  Otwórz w przeglądarce:  http://localhost:${PORT}`);
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const a of list || []) if (a.family === 'IPv4' && !a.internal) console.log(`  Z tabletu/telefonu:     http://${a.address}:${PORT}`);
+  }
+  console.log('');
+});
+
+process.on('SIGINT', () => { engine.z21.disconnect(); setTimeout(() => process.exit(0), 200); });

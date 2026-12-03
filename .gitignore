@@ -1,0 +1,5 @@
+# dane użytkownika – nigdy nie trafiają do repozytorium (plan, lokomotywy, zdjęcia, kalibracje)
+data/
+*.zip
+node_modules/
+.DS_Store

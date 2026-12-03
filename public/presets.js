@@ -1,0 +1,41 @@
+'use strict';
+// Szablony lokomotyw: nazwy funkcji i fabryczne ustawienia dekodera.
+// Źródło: karta funkcji producenta (numer karty w polu `source`).
+const LOCO_PRESETS = [
+  {
+    id: 'roco-193-vectron-sound',
+    name: 'Roco BR 193 Vectron – dekoder dźwiękowy (np. 73952 SETG)',
+    source: 'Roco – karta funkcji 8073920924 (IV/2020)',
+    steps: 28,
+    lengthCm: 21.8,
+    cv: { 1: 3, 2: 1, 3: 45, 4: 30, 5: 130, 6: 1, 14: 195, 29: 14, 266: 100 },
+    note: 'Po włączeniu F1 lokomotywa rusza dopiero po zakończeniu dźwięku „uruchamianie”. Syreny działają jak przełącznik: 1. naciśnięcie = włącz, 2. = wyłącz. F20 uruchamia hamowanie przymusowe z komunikatami, ponowne naciśnięcie – odjazd.',
+    fnNames: {
+      0: 'Światła',
+      1: 'Dźwięk jazdy',
+      2: 'Syrena wysoka długa',
+      3: 'Syrena niska długa',
+      4: 'Kompresor',
+      5: 'Sprzęganie / rozprzęganie',
+      6: 'Jazda manewrowa + światła',
+      7: 'Światła drogowe (z F0)',
+      8: 'Wyłącz światła – kabina 2',
+      9: 'Wyłącz światła – kabina 1',
+      10: 'Oświetlenie kabiny na postoju',
+      11: 'Pisk na łukach',
+      12: 'Syrena wysoka krótka',
+      13: 'Syrena niska krótka',
+      14: 'Wyciszenie',
+      15: 'Gwizdek konduktora',
+      16: 'Przejazd pociągu',
+      17: 'Drzwi',
+      18: 'Usterka 3×',
+      19: 'Kontrola jazdy pociągu',
+      20: 'Hamowanie przymusowe',
+      21: 'Czuwak',
+      22: 'Dźwięk hamowania',
+      23: 'Głośność −',
+      24: 'Głośność +',
+    },
+  },
+];

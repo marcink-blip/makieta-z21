@@ -1,0 +1,1065 @@
+'use strict';
+// Silnik makiety: stan odcinków, śledzenie pociągów, automatyczne zatrzymywanie,
+// wahadła, kalibracja prędkości. Działa na serwerze – automatyka pracuje
+// nawet wtedy, gdy żadna przeglądarka nie jest otwarta.
+
+const EventEmitter = require('events');
+const Track = require('../shared/track');
+const { Z21 } = require('./z21');
+const { FakeZ21 } = require('./fake-z21');
+
+const SIM_PORT = 21199;
+const hex4 = (n) => n.toString(16).padStart(4, '0');
+
+class Engine extends EventEmitter {
+  constructor(store) {
+    super();
+    this.store = store;
+    this.layout = store.load();
+    this.z21 = new Z21();
+    this.fake = null;
+    this.rt = { blocks: {}, locos: {}, acc: {}, sensors: {}, shuttles: {}, calib: null, learn: null };
+    this.timers = {};
+    this.logBuf = [];
+    this.simSensors = {};
+    this.graph = {};
+    this.sensorIndex = {};
+    setInterval(() => this._kinTick(), 50);
+    this.detMsgs = 0;
+    this.lastDetAt = 0;
+    this._loadRuntime();
+    this._wireZ21();
+    this._rebuild();
+    this.applyConnection();
+    // dopóki nie znamy stanu przypisanych wejść, co 5 s pytaj detektory o stan
+    setInterval(() => {
+      if (!this.z21.online) return;
+      if (this._missingSensors().length) this.z21.queryDetectors(this._knownNids());
+    }, 5000);
+  }
+
+  // ======================= konfiguracja =======================
+  setLayout(newLayout) {
+    const a = this.layout.settings;
+    const b = newLayout.settings;
+    const connChanged = a.mode !== b.mode || a.host !== b.host || Number(a.port) !== Number(b.port);
+    this.layout = this.store.normalize(newLayout);
+    this.store.save(this.layout);
+    this._rebuild();
+    this._applyAccSettings();
+    if (connChanged) this.applyConnection();
+    else if (this.z21.online) this._subscribeAll();
+    this.emitState();
+  }
+
+  _patch(kind, id, field, value) {
+    const obj = this.layout[kind].find((o) => o.id === id);
+    if (!obj) return;
+    if (value === null || value === undefined) delete obj[field];
+    else obj[field] = value;
+    this.store.save(this.layout);
+    this._rebuild();
+    this.emit('patch', { kind, id, field, value: value === undefined ? null : value });
+  }
+
+  _rebuild() {
+    const L = this.layout;
+    this.graph = Track.blockGraph(L.tiles);
+    this.sensorIndex = {};
+    const blocks = {};
+    for (const b of L.blocks) {
+      blocks[b.id] = this.rt.blocks[b.id] || { occupied: false, stop: false, since: 0 };
+      if (b.sensor) this.sensorIndex[b.sensor] = b.id;
+    }
+    for (const [bid, key] of Object.entries(this.simSensors)) {
+      if (!blocks[bid] || L.blocks.find((b) => b.id === bid && b.sensor)) delete this.simSensors[bid];
+      else this.sensorIndex[key] = bid;
+    }
+    this.rt.blocks = blocks;
+    const locos = {};
+    for (const l of L.locos) {
+      locos[l.address] = this.rt.locos[l.address] || { address: l.address, step: 0, fwd: true, fn: [], block: null, enteredAt: 0, stop: null, pos: null };
+      if (locos[l.address].block && !blocks[locos[l.address].block]) locos[l.address].block = null;
+    }
+    for (const addr of Object.keys(this.rt.locos)) if (!locos[addr]) this._clearTimers(addr);
+    this.rt.locos = locos;
+    const acc = {};
+    for (const a of L.accessories) acc[a.id] = this.rt.acc[a.id] ?? 0;
+    this.rt.acc = acc;
+    for (const id of Object.keys(this.rt.shuttles)) if (!L.automations.find((a) => a.id === id)) delete this.rt.shuttles[id];
+    this._resync();
+  }
+
+  // Po zmianie przypisania czujników przelicz zajętość odcinków i położenie lokomotyw
+  // z bieżącego stanu detektorów (bez czekania na kolejną zmianę na torze).
+  _resync() {
+    const now = Date.now();
+    const moved = [];
+    for (const b of this.layout.blocks) {
+      const rb = this.rt.blocks[b.id];
+      const key = b.sensor || this.simSensors[b.id];
+      const s = key ? this.rt.sensors[key] : null;
+      const occ = !!(s && s.occupied);
+      if (rb.occupied !== occ) {
+        rb.occupied = occ;
+        rb.since = occ ? s.t || now : 0;
+        if (!occ) rb.freedAt = now;
+      }
+      // RailCom mówi wprost, która lokomotywa stoi na tym wejściu
+      for (const a of (s && s.occupied && s.railcom) || []) {
+        const lr = this.rt.locos[a];
+        if (lr && lr.block !== b.id) moved.push([lr, b.id, 'RailCom']);
+      }
+    }
+    // bez RailCom: stojąca lokomotywa „wisi” na wolnym odcinku, a dokładnie jeden zajęty odcinek nie ma lokomotywy
+    const locos = Object.values(this.rt.locos);
+    const unknown = this._missingSensors().length > 0;
+    const stranded = unknown ? [] : locos.filter((l) => l.block && this.rt.blocks[l.block] && !this.rt.blocks[l.block].occupied && l.step === 0 && !moved.some((m) => m[0] === l));
+    const orphan = this.layout.blocks.filter((b) => this.rt.blocks[b.id].occupied && !locos.some((l) => l.block === b.id) && !moved.some((m) => m[1] === b.id));
+    if (stranded.length === 1 && orphan.length === 1) moved.push([stranded[0], orphan[0].id, 'przypisanie czujnika']);
+    for (const [lr, bid, src] of moved) {
+      if (lr.stop && !lr.stop.done) { this._clearStopTimer(lr.address); lr.stop = null; }
+      lr.prevBlock = lr.block;
+      lr.block = bid;
+      lr.lastBlock = null;
+      lr.enteredAt = this.rt.blocks[bid].since || now;
+      lr.enterSrc = src;
+      const loco = this._loco(lr.address);
+      lr.pos = { cm: 0, t: now, v: loco ? this.speedCms(loco, lr.step) : 0 };
+      if (this.logBuf) this.log('info', `${this._locoName(lr.address)} → ${this._block(bid)?.name} (${src})`);
+    }
+  }
+
+  _applyAccSettings() {
+    const s = this.layout.settings;
+    this.z21.accPulseMs = Number(s.accPulseMs) || 200;
+    this.z21.accGapMs = Number(s.accGapMs ?? 80);
+    this.z21.accQueue = s.accQueue !== false;
+  }
+
+  applyConnection() {
+    this._applyAccSettings();
+    const s = this.layout.settings;
+    if (s.mode === 'sim') {
+      const go = () => this.z21.connect('127.0.0.1', SIM_PORT);
+      if (!this.fake) {
+        this.fake = new FakeZ21();
+        this.fake.listen(SIM_PORT, '127.0.0.1').then(go);
+      } else go();
+      this.log('info', 'Tryb symulacji – wirtualna centralka Z21');
+    } else {
+      if (this.fake) { this.fake.close(); this.fake = null; }
+      if (s.host) {
+        this.z21.connect(s.host, Number(s.port) || 21105);
+        this.log('info', `Łączenie z Z21 pod adresem ${s.host}:${s.port || 21105}…`);
+      } else this.z21.disconnect();
+    }
+  }
+
+  // ======================= Z21 =======================
+  _wireZ21() {
+    const z = this.z21;
+    z.on('online', (on) => {
+      this.log(on ? 'ok' : 'error', on ? 'Połączono z centralką' : 'Brak połączenia z centralką');
+      if (on) this._subscribeAll();
+      this.emitState();
+    });
+    z.on('log', (lvl, msg) => this.log(lvl, msg));
+    z.on('info', () => this.emitState());
+    z.on('track', (t) => {
+      if (t.estop) this.log('warn', 'Zatrzymanie awaryjne');
+      this.emitState();
+    });
+    z.on('sys', () => this.emitState());
+    z.on('loco', (i) => this._onLocoInfo(i));
+    z.on('turnout', (t) => this._onTurnout(t));
+    z.on('detector', (d) => this._onDetector(d));
+    z.on('rbus', (r) => this._onRbus(r));
+  }
+
+  _subscribeAll() {
+    for (const l of this.layout.locos) this.z21.getLocoInfo(l.address);
+    for (const a of this.layout.accessories) this.z21.getTurnoutInfo(a.address);
+    this.z21.queryDetectors(this._knownNids());
+    this.z21.queryRbus(0);
+    this.z21.queryRbus(1);
+  }
+
+  _onLocoInfo(i) {
+    const lr = this.rt.locos[i.addr];
+    if (!lr) return;
+    lr.fn = i.fn;
+    const echo = Date.now() - (lr.lastTx || 0) < 600; // echo własnego polecenia
+    if (!echo && (i.step !== lr.step || i.fwd !== lr.fwd)) {
+      // zmiana z innego pulpitu (aplikacja Roco, multiMAUS…)
+      this._applySpeed(i.addr, i.step, i.fwd, 'external');
+    }
+    this.emitState();
+  }
+
+  _onTurnout({ addr, zz }) {
+    if (!zz) return;
+    const out = zz === 1 ? 0 : 1;
+    for (const a of this.layout.accessories) {
+      if (this._hasAspects(a)) {
+        // zmiana z innego pulpitu: rozpoznaj obraz po adresie i wyjściu
+        const idx = a.aspects.findIndex((asp) => (asp.cmds || []).some((c) => Number(c.addr) === addr && Number(c.out) === out));
+        if (idx < 0) continue;
+        if (!this.rt.aspect) this.rt.aspect = {};
+        this.rt.aspect[a.id] = idx;
+        const st = idx === Number(a.stopAspect ?? 0) ? 0 : 1;
+        if (this.rt.acc[a.id] !== st) { this.rt.acc[a.id] = st; if (a.block) this._setBlockStop(a.block, st === 0, true); }
+        if (a.block) this._recheckLimitsIn(a.block);
+        continue;
+      }
+      if (a.address !== addr) continue;
+      const state = out ^ (a.invert ? 1 : 0);
+      if (this.rt.acc[a.id] === state) continue;
+      this.rt.acc[a.id] = state;
+      if (a.type === 'signal' && a.block) this._setBlockStop(a.block, state === 0, true);
+    }
+    this.emitState();
+  }
+
+  _knownNids() {
+    const s = new Set();
+    for (const b of this.layout.blocks) {
+      const m = /^can:([0-9a-f]{4}):/.exec(b.sensor || '');
+      if (m) s.add(parseInt(m[1], 16));
+    }
+    return [...s];
+  }
+
+  _missingSensors() {
+    return this.layout.blocks.filter((b) => b.sensor && b.sensor.startsWith('can:') && !this.rt.sensors[b.sensor]).map((b) => b.sensor);
+  }
+
+  // Położenie lokomotyw przetrwa restart serwera (data/runtime.json).
+  _runtimeFile() { return require('path').join(__dirname, '..', 'data', 'runtime.json'); }
+  _loadRuntime() {
+    try {
+      const r = JSON.parse(require('fs').readFileSync(this._runtimeFile(), 'utf8'));
+      for (const [a, v] of Object.entries(r.locos || {})) {
+        this.rt.locos[a] = { address: Number(a), step: 0, fwd: v.fwd !== false, fn: [], block: v.block || null, lastBlock: v.lastBlock || null, enteredAt: 0, stop: null, pos: null, enterSrc: 'zapamiętane' };
+      }
+    } catch (_) { /* brak pliku */ }
+  }
+  _saveRuntime() {
+    if (this._rtSave) return; // zapis najwyżej raz na sekundę
+    this._rtSave = setTimeout(() => {
+      this._rtSave = null;
+      const locos = {};
+      for (const [a, l] of Object.entries(this.rt.locos)) locos[a] = { block: l.block, lastBlock: l.lastBlock || null, fwd: l.fwd };
+      try { require('fs').writeFileSync(this._runtimeFile(), JSON.stringify({ locos })); } catch (_) { /* ignoruj */ }
+    }, 1000);
+  }
+
+  _onDetector(d) {
+    this.detMsgs++;
+    this.lastDetAt = Date.now();
+    const key = `can:${hex4(d.nid)}:${d.port}`;
+    const meta = { label: `Detektor ${hex4(d.nid).toUpperCase()} (adr. ${d.addr}) wej. ${d.port + 1}`, bus: 'CAN' };
+    if (d.type === 0x01) {
+      const s = this._sensorObj(key, meta);
+      s.voltage = !!(d.v1 & 0x0100);
+      s.overload = (d.v1 & 0x0f00) === 0x1200 ? d.v1 & 0x0f : 0;
+      this._sensor(key, (d.v1 & 0x1000) !== 0);
+    } else if (d.type >= 0x11 && d.type <= 0x1f) {
+      const s = this._sensorObj(key, meta);
+      s.hasRailcom = true;
+      const i = (d.type - 0x11) * 2;
+      s.rc = s.rc || [];
+      s.rc[i] = d.v1 & 0x3fff;
+      s.rc[i + 1] = d.v2 & 0x3fff;
+      s.railcom = s.rc.filter(Boolean);
+      for (const a of s.railcom) this._railcomSeen(key, a);
+      this.emitState();
+    }
+  }
+
+  _onRbus({ group, bytes }) {
+    for (let i = 0; i < 10; i++) {
+      const module = group * 10 + i + 1;
+      for (let bit = 0; bit < 8; bit++) {
+        const key = `rbus:${module}:${bit + 1}`;
+        const occ = !!((bytes[i] >> bit) & 1);
+        if (!occ && !this.rt.sensors[key]) continue;
+        this._sensorObj(key, { label: `R-BUS moduł ${module} wej. ${bit + 1}`, bus: 'R-BUS' });
+        this._sensor(key, occ);
+      }
+    }
+  }
+
+  // ======================= czujniki i odcinki =======================
+  _sensorObj(key, meta) {
+    if (!this.rt.sensors[key]) this.rt.sensors[key] = { key, occupied: false, railcom: [], t: 0, ...meta };
+    return this.rt.sensors[key];
+  }
+
+  _sensor(key, occ) {
+    const s = this.rt.sensors[key];
+    const prev = s.occupied;
+    s.occupied = occ;
+    if (occ === prev) { this.emitState(); return; }
+    s.t = Date.now();
+    if (occ && this.rt.learn) {
+      const bid = this.rt.learn.block;
+      const b = this._block(bid);
+      this.rt.learn = null;
+      if (b) {
+        for (const o of this.layout.blocks) if (o.sensor === key && o.id !== bid) this._patch('blocks', o.id, 'sensor', null);
+        this._patch('blocks', bid, 'sensor', key);
+        delete this.simSensors[bid];
+        this._rebuild();
+        this.log('ok', `Przypisano czujnik „${s.label}” do odcinka „${b.name}”`);
+      }
+    }
+    const bid = this.sensorIndex[key];
+    if (bid) this._blockOcc(bid, occ, s);
+    this.emitState();
+  }
+
+  _blockOcc(bid, occ, sensor) {
+    const rb = this.rt.blocks[bid];
+    if (!rb || rb.occupied === occ) return;
+    rb.occupied = occ;
+    const block = this._block(bid);
+    const now = Date.now();
+    if (!occ) {
+      rb.freedAt = now;
+      this._calibOnFree(bid, now);
+      // Odcinek się zwolnił. Jeśli lokomotywa nie wjechała w tym czasie na inny odcinek z czujnikiem,
+      // to znaczy, że stoi lub jedzie po torze bez czujnika (albo została zdjęta z makiety).
+      // Krótka zwłoka chroni przed chwilowym zanikiem styku (brudna szyna).
+      setTimeout(() => {
+        if (rb.occupied || rb.freedAt !== now) return;
+        for (const lr of Object.values(this.rt.locos)) {
+          if (lr.block !== bid) continue;
+          const name = this._locoName(lr.address);
+          if (lr.stop && !lr.stop.done && lr.stop.block === bid) {
+            this._clearStopTimer(lr.address);
+            lr.stop.done = true;
+            this._applySpeed(lr.address, 0, lr.fwd, 'auto');
+            this.log('error', `${name} opuściła „${block.name}” przed zatrzymaniem – STOP.`);
+          }
+          lr.lastBlock = bid;
+          lr.block = null;
+          lr.offAt = now;
+          lr.enterSrc = 'poza czujnikiem';
+          this.log('warn', `${name} opuściła „${block.name}” – jest na torze bez czujnika`);
+        }
+        this.emitState();
+      }, 1200);
+      return;
+    }
+    rb.since = now;
+    // Przy RailCom czekamy chwilę na adres lokomotywy, potem zgadujemy z sąsiedztwa.
+    const wait = sensor && sensor.hasRailcom ? 450 : 0;
+    setTimeout(() => {
+      if (!rb.occupied || rb.since !== now) return;
+      if (Object.values(this.rt.locos).some((l) => l.block === bid && l.enteredAt >= now)) return;
+      const lr = this._guessLoco(bid);
+      if (lr) this._enter(lr.address, bid, now, 'śledzenie');
+      else this.log('warn', `Zajęto „${block.name}”, ale nie wiadomo jaki pociąg (ustaw lokomotywę ręcznie)`);
+      this.emitState();
+    }, wait);
+  }
+
+  _isMoving(lr, now) {
+    return lr.step > 0 || (lr.lastMoveAt && now - lr.lastMoveAt < 8000);
+  }
+
+  _guessLoco(bid) {
+    const now = Date.now();
+    const adj = new Set(this.graph[bid] || []);
+    const moving = Object.values(this.rt.locos).filter((l) => l.block !== bid && this._isMoving(l, now));
+    let c = moving.filter((l) => l.block && adj.has(l.block));
+    if (c.length === 1) return c[0];
+    c = moving.filter((l) => !l.block && l.lastBlock && (l.lastBlock === bid || adj.has(l.lastBlock)));
+    if (c.length === 1) return c[0];
+    c = moving.filter((l) => !l.block);
+    if (c.length === 1 && moving.length === 1) return c[0];
+    if (moving.length === 1) return moving[0];
+    return null;
+  }
+
+  _railcomSeen(key, addr) {
+    const bid = this.sensorIndex[key];
+    const lr = this.rt.locos[addr];
+    if (!bid || !lr || lr.block === bid) return;
+    const rb = this.rt.blocks[bid];
+    if (!rb.occupied) return;
+    if ((lr.enteredAt || 0) >= (rb.since || 0)) return; // stara informacja z odcinka, który pociąg opuszcza
+    this._enter(addr, bid, rb.since, 'RailCom');
+  }
+
+  // Lokomotywa wjechała (czołem) na odcinek.
+  _enter(addr, bid, t, src) {
+    const lr = this.rt.locos[addr];
+    const loco = this._loco(addr);
+    const block = this._block(bid);
+    if (!lr || !loco || !block) return;
+    if (src === 'RailCom') {
+      for (const o of Object.values(this.rt.locos)) {
+        if (o !== lr && o.block === bid && o.enterSrc === 'śledzenie' && o.enteredAt === t) {
+          o.block = o.prevBlock || null;
+          o.enterSrc = 'korekta';
+          if (o.stop && o.stop.block === bid && !o.stop.done) { this._clearStopTimer(o.address); o.stop = null; }
+          this.log('info', `Korekta RailCom: na „${block.name}” jest ${loco.name}, nie ${this._locoName(o.address)}`);
+        }
+      }
+    }
+    const prev = lr.block;
+    if (lr.stop && lr.stop.block === prev && prev !== bid) {
+      if (!lr.stop.done) {
+        this._clearStopTimer(addr);
+        lr.stop.done = true;
+        this._applySpeed(addr, 0, lr.fwd, 'auto');
+        this.log('error', `${loco.name} opuściła „${this._block(prev)?.name}” przed zatrzymaniem – STOP. Zmniejsz prędkość albo sprawdź kalibrację.`);
+      } else {
+        this.log('warn', `${loco.name} przetoczyła się na „${block.name}” po hamowaniu – zwiększ margines lub drogę hamowania.`);
+      }
+    }
+    lr.prevBlock = prev;
+    lr.block = bid;
+    lr.lastBlock = null;
+    lr.enteredAt = t;
+    lr.enterSrc = src;
+    const now = Date.now();
+    const v = this.speedCms(loco, lr.eff ?? lr.step);
+    lr.pos = { cm: (v * (now - t)) / 1000, t: now };
+    this.log('info', `${loco.name} → ${block.name} (${src})`);
+
+    this._calibOnEnter(addr, bid, t);
+    this._recheckLimit(addr);
+
+    const sh = this._shuttleOf(addr);
+    if (sh && (bid === sh.cfg.blockA || bid === sh.cfg.blockB) && bid !== sh.rt.from) {
+      sh.rt.from = bid;
+      this._scheduleStop(addr, bid, 'shuttle');
+    } else if (this.rt.blocks[bid].stop && lr.step > 0) {
+      this._scheduleStop(addr, bid, 'signal');
+    }
+    this.emitState();
+  }
+
+  // ======================= fizyka =======================
+  maxStep(loco) { return loco.steps === 14 ? 14 : loco.steps === 28 ? 28 : 126; }
+
+  // Prędkość w cm/s dla stopnia (interpolacja tabeli kalibracji).
+  speedCms(loco, step) {
+    if (!step) return 0;
+    const pts = (loco.speedTable || []).filter((p) => p.step > 0 && p.cms > 0).sort((a, b) => a.step - b.step);
+    if (!pts.length) return ((loco.vmaxCms || 40) * step) / this.maxStep(loco);
+    const all = [{ step: 0, cms: 0 }, ...pts];
+    for (let i = 1; i < all.length; i++) {
+      if (step <= all[i].step) {
+        const a = all[i - 1];
+        const b = all[i];
+        return a.cms + ((b.cms - a.cms) * (step - a.step)) / (b.step - a.step);
+      }
+    }
+    const last = all[all.length - 1];
+    return (last.cms * step) / last.step;
+  }
+
+  // Droga hamowania w cm (od wysłania polecenia stop do zatrzymania).
+  // Droga hamowania liczona dla czoła lokomotywy: + wysunięcie czoła przed pierwsze zasilane koło
+  // + ręczna korekta (dodatnia = staje wcześniej).
+  brakeCm(loco, step) {
+    if (!step) return 0;
+    return this._brakeRaw(loco, step) + this.frontCm(loco) + (Number(loco.stopOffset) || 0);
+  }
+
+  frontCm(loco) {
+    const len = Number(loco.lengthCm) || 0;
+    const det = Number(loco.detLen) || 0;
+    return len > det && det > 0 ? (len - det) / 2 : 0;
+  }
+
+  _brakeRaw(loco, step) {
+    const v = this.speedCms(loco, step);
+    const latency = (v * (this.layout.settings.latencyMs ?? 150)) / 1000;
+    const pts = (loco.brakeTable || []).filter((p) => p.step > 0 && p.cm >= 0);
+    if (pts.length) {
+      const near = pts.reduce((best, p) => (Math.abs(p.step - step) < Math.abs(best.step - step) ? p : best));
+      const vm = this.speedCms(loco, near.step) || 1;
+      let d = near.cm * (v / vm) ** 2; // zmierzona droga zawiera już opóźnienie reakcji
+      // pomiar zrobiony przy innym CV4: dolicz/odejmij różnicę drogi hamowania dekodera
+      if (near.cv4 !== undefined && near.cv4 !== null && Number(near.cv4) !== Number(loco.cv4 || 0)) {
+        const T = (cv) => ((Number(cv) || 0) * 0.896 * step) / this.maxStep(loco);
+        d += (v * (T(loco.cv4) - T(near.cv4))) / 2;
+      }
+      return Math.max(0, d);
+    }
+    const t = ((loco.cv4 || 0) * 0.896 * step) / this.maxStep(loco); // NMRA: czas hamowania z CV4
+    return (v * t) / 2 + latency;
+  }
+
+  // Położenie na odcinku (cm od wjazdu) – całkowane co 50 ms w _kinTick z prędkością,
+  // która uwzględnia rozpędzanie (CV3) i hamowanie (CV4) dekodera.
+  _pos(lr) {
+    return lr.pos ? lr.pos.cm : 0;
+  }
+
+  // Szybkość zmiany stopnia prędkości przez dekoder (stopnie na sekundę) wg NMRA: pełny zakres w CV × 0,896 s.
+  _rampRate(loco, cv) {
+    const v = Number(cv) || 0;
+    return v > 0 ? this.maxStep(loco) / (v * 0.896) : Infinity;
+  }
+
+  _kinTick() {
+    const now = Date.now();
+    for (const lr of Object.values(this.rt.locos)) {
+      const loco = this._loco(lr.address);
+      if (!loco) continue;
+      const dt = Math.min(1, (now - (lr.kt || now)) / 1000);
+      lr.kt = now;
+      if (lr.eff === undefined) lr.eff = lr.step;
+      if (lr.eff < lr.step) lr.eff = Math.min(lr.step, lr.eff + this._rampRate(loco, loco.cv3) * dt);
+      else if (lr.eff > lr.step) lr.eff = Math.max(lr.step, lr.eff - this._rampRate(loco, loco.cv4) * dt);
+      if (lr.block && lr.pos && lr.eff > 0) lr.pos.cm += this.speedCms(loco, lr.eff) * dt;
+      // ciągłe sprawdzanie, czy już czas hamować
+      const st = lr.stop;
+      if (st && !st.done && lr.block === st.block && lr.step > 0) {
+        const block = this._block(st.block);
+        if (!block) { lr.stop = null; continue; }
+        const margin = block.stopMargin ?? this.layout.settings.stopMargin ?? 10;
+        const v = this.speedCms(loco, lr.eff);
+        const room = (Number(block.length) || 0) - margin - lr.pos.cm - this.brakeCm(loco, lr.eff);
+        st.at = now + (v > 0 ? Math.max(0, (room / v) * 1000) : 0);
+        if (room <= 0) {
+          st.done = true;
+          st.doneAt = now;
+          this._applySpeed(lr.address, 0, lr.fwd, 'auto');
+          this.log('ok', `${loco.name}: hamowanie na „${block.name}” (ok. ${Math.round(lr.pos.cm)} cm od wjazdu)`);
+          this._afterStop(lr.address);
+        }
+      }
+    }
+  }
+
+  // ======================= jazda =======================
+  drive(addr, step, fwd) { this._applySpeed(addr, step, fwd, 'manual'); }
+
+  _applySpeed(addr, step, fwd, src) {
+    const lr = this.rt.locos[addr];
+    const loco = this._loco(addr);
+    if (!lr || !loco) return;
+    step = Math.max(0, Math.min(this.maxStep(loco), Math.round(step || 0)));
+    // ograniczenie prędkości z obrazu semafora (np. Hp2) na odcinku, na którym stoi lokomotywa
+    const capStep = this._limitStep(lr, loco);
+    if (capStep !== null && step > capStep) {
+      if (!lr.limit || lr.limit.block !== lr.block) {
+        this.log('info', `${loco.name}: ograniczenie do ${this._limitKmh(lr.block)} km/h (${this._limitName(lr.block)})`);
+      }
+      lr.limit = { block: lr.block, prev: Math.max(step, lr.limit && lr.limit.block === lr.block ? lr.limit.prev : 0), kmh: this._limitKmh(lr.block) };
+      step = capStep;
+    } else if (lr.limit && src === 'manual' && step > 0) {
+      lr.limit = null; // maszynista sam ustawił prędkość w granicach ograniczenia
+    }
+    const now = Date.now();
+    const dirChanged = fwd !== lr.fwd;
+    if (lr.step > 0 && step === 0) lr.lastMoveAt = now;
+    lr.step = step;
+    lr.fwd = fwd;
+    if (src !== 'external') { lr.lastTx = now; this.z21.drive(addr, step, fwd, loco.steps); }
+    if (src === 'manual' || src === 'external') {
+      // zmiana kierunku na odcinku: odległość liczymy teraz od drugiego końca
+      if (dirChanged && lr.pos && lr.block) {
+        const len = Number(this._block(lr.block)?.length) || 0;
+        lr.pos = { cm: Math.max(0, len - lr.pos.cm), t: now };
+      }
+      const st = lr.stop;
+      if (st) {
+        if (st.done && step > 0) { lr.stop = null; this.log('info', `${loco.name}: ręczny odjazd (pominięto zatrzymanie)`); }
+        else if (!st.done && dirChanged) { this._clearStopTimer(addr); lr.stop = null; }
+        else if (!st.done) this._planStop(addr);
+      }
+      if (step === 0) {
+        const sh = this._shuttleOf(addr);
+        if (sh && src === 'manual' && !(lr.stop && lr.stop.reason === 'shuttle')) {
+          // ręczne zatrzymanie przerywa wahadło
+          this.stopShuttle(sh.cfg.id, false);
+        }
+      }
+    }
+    this.emitState();
+  }
+
+  _scheduleStop(addr, bid, reason) {
+    const lr = this.rt.locos[addr];
+    lr.stop = { block: bid, reason, resumeStep: lr.step, resumeFwd: lr.fwd, done: false, at: null };
+    this._planStop(addr);
+  }
+
+  _planStop(addr) {
+    const lr = this.rt.locos[addr];
+    const loco = this._loco(addr);
+    const st = lr && lr.stop;
+    this._clearStopTimer(addr);
+    if (!st || st.done) return;
+    const block = this._block(st.block);
+    if (!block) { lr.stop = null; return; }
+    if (lr.step === 0) {
+      st.done = true;
+      st.doneAt = Date.now();
+      this._afterStop(addr);
+      return;
+    }
+    const now = Date.now();
+    const eff = lr.eff ?? lr.step;
+    const v = this.speedCms(loco, eff);
+    const pos = this._pos(lr);
+    const brake = this.brakeCm(loco, eff);
+    const margin = block.stopMargin ?? this.layout.settings.stopMargin ?? 10;
+    const remain = (Number(block.length) || 0) - margin - pos - brake;
+    const delay = v > 0 ? Math.max(0, (remain / v) * 1000) : 0;
+    st.at = now + delay;
+    st.plan = { v: +v.toFixed(1), pos: Math.round(pos), brake: Math.round(brake), remain: Math.round(remain) };
+    if (remain < 0) this.log('warn', `${loco.name}: „${block.name}” za krótki na zatrzymanie z tą prędkością (brakuje ${Math.round(-remain)} cm)`);
+    else this.log('info', `${loco.name}: hamowanie za ok. ${(delay / 1000).toFixed(1)} s (v=${v.toFixed(1)} cm/s, ${Math.round(pos)} cm od wjazdu, droga ham. ${Math.round(brake)} cm)`);
+    // samo zatrzymanie wykonuje _kinTick (sprawdza co 50 ms, uwzględnia zmiany prędkości)
+  }
+
+  _afterStop(addr) {
+    const lr = this.rt.locos[addr];
+    const st = lr.stop;
+    if (!st || st.reason !== 'shuttle') return;
+    const sh = this._shuttleOf(addr);
+    if (!sh) { lr.stop = null; return; }
+    const wait = (Number(sh.cfg.wait) || 0) * 1000;
+    sh.rt.departAt = Date.now() + wait;
+    if (this.timers['sh' + addr]) clearTimeout(this.timers['sh' + addr]);
+    this.timers['sh' + addr] = setTimeout(() => {
+      delete this.timers['sh' + addr];
+      if (!sh.rt.running) return;
+      lr.stop = null;
+      sh.rt.departAt = null;
+      this._applySpeed(addr, Number(sh.cfg.step) || 40, !lr.fwd, 'auto');
+      this.log('info', `${this._locoName(addr)}: odjazd (wahadło)`);
+    }, wait);
+    this.emitState();
+  }
+
+  _clearStopTimer(addr) {
+    if (this.timers[addr]) { clearTimeout(this.timers[addr]); delete this.timers[addr]; }
+  }
+
+  _clearTimers(addr) {
+    this._clearStopTimer(addr);
+    if (this.timers['sh' + addr]) { clearTimeout(this.timers['sh' + addr]); delete this.timers['sh' + addr]; }
+  }
+
+  // ======================= akcesoria i sygnały =======================
+  // Semafor z wieloma obrazami (np. dekoder Z21 Signal): każdy obraz = lista poleceń adres + wyjście.
+  _hasAspects(a) { return a.type === 'signal' && Array.isArray(a.aspects) && a.aspects.length > 0; }
+
+  _sendAspect(a, idx) {
+    const asp = a.aspects[idx];
+    if (!asp) return;
+    for (const c of asp.cmds || []) this.z21.setTurnout(Number(c.addr), Number(c.out) ? 1 : 0);
+    if (!this.rt.aspect) this.rt.aspect = {};
+    this.rt.aspect[a.id] = idx;
+  }
+
+  // wysyła polecenie dla stanu 0 (stój) / 1 (wolna droga) – zwykły semafor albo z obrazami
+  _sendSignalState(a, state) {
+    if (this._hasAspects(a)) this._sendAspect(a, state ? Number(a.goAspect ?? 1) : Number(a.stopAspect ?? 0));
+    else this.z21.setTurnout(a.address, state ^ (a.invert ? 1 : 0));
+  }
+
+  // ---------- ograniczenia prędkości z semaforów ----------
+  _limitSignal(bid) {
+    if (!bid) return null;
+    const a = this.layout.accessories.find((x) => x.block === bid && this._hasAspects(x));
+    if (!a) return null;
+    const idx = this.rt.aspect ? this.rt.aspect[a.id] : undefined;
+    const asp = idx !== undefined ? a.aspects[idx] : null;
+    return asp && Number(asp.limitKmh) > 0 ? { a, asp } : null;
+  }
+  _limitKmh(bid) { const s = this._limitSignal(bid); return s ? Number(s.asp.limitKmh) : 0; }
+  _limitName(bid) { const s = this._limitSignal(bid); return s ? `${s.a.name}: ${s.asp.name}` : ''; }
+
+  // najwyższy stopień, przy którym prędkość w skali nie przekracza ograniczenia (null = brak ograniczenia)
+  _limitStep(lr, loco) {
+    const kmh = this._limitKmh(lr.block);
+    if (!kmh) return null;
+    for (let s = this.maxStep(loco); s >= 1; s--) if (this.speedCms(loco, s) * 3.132 <= kmh) return s;
+    return 1;
+  }
+
+  // po wyjeździe z odcinka albo zmianie obrazu: przywróć prędkość sprzed ograniczenia, a nowe ograniczenie nałóż
+  _recheckLimit(addr) {
+    const lr = this.rt.locos[addr];
+    const loco = this._loco(addr);
+    if (!lr || !loco) return;
+    if (lr.limit && (lr.limit.block !== lr.block || this._limitStep(lr, loco) === null)) {
+      const prev = lr.limit.prev;
+      lr.limit = null;
+      if (lr.step > 0 && prev > lr.step) {
+        this.log('info', `${loco.name}: koniec ograniczenia – powrót do stopnia ${prev}`);
+        this._applySpeed(addr, prev, lr.fwd, 'auto');
+        return;
+      }
+    }
+    const cap = this._limitStep(lr, loco);
+    if (cap !== null && lr.step > cap) this._applySpeed(addr, lr.step, lr.fwd, 'auto');
+  }
+
+  _recheckLimitsIn(bid) {
+    for (const lr of Object.values(this.rt.locos)) if (lr.block === bid || (lr.limit && lr.limit.block === bid)) this._recheckLimit(lr.address);
+  }
+
+  setAspect(id, idx) {
+    const a = this.layout.accessories.find((x) => x.id === id);
+    if (!a || !this._hasAspects(a)) throw new Error('Ten semafor nie ma zdefiniowanych obrazów');
+    idx = Number(idx);
+    this._sendAspect(a, idx);
+    const state = idx === Number(a.stopAspect ?? 0) ? 0 : 1; // każdy obraz poza „stój” = jazda dozwolona
+    this.rt.acc[id] = state;
+    if (a.block) this._setBlockStop(a.block, state === 0, true);
+    this.log('info', `${a.name}: ${a.aspects[idx]?.name || 'obraz ' + idx}`);
+    if (a.block) this._recheckLimitsIn(a.block);
+    this.emitState();
+  }
+
+  setAcc(id, state) {
+    const a = this.layout.accessories.find((x) => x.id === id);
+    if (!a) throw new Error('Nie ma takiego akcesorium');
+    state = state ? 1 : 0;
+    this.rt.acc[id] = state;
+    if (a.type === 'signal') this._sendSignalState(a, state);
+    else this.z21.setTurnout(a.address, state ^ (a.invert ? 1 : 0));
+    if (a.type === 'signal' && a.block) this._setBlockStop(a.block, state === 0, true);
+    this.emitState();
+  }
+
+  setBlockStop(bid, stop) { this._setBlockStop(bid, stop, false); }
+
+  _setBlockStop(bid, stop, fromSignal) {
+    const rb = this.rt.blocks[bid];
+    const block = this._block(bid);
+    if (!rb || !block) return;
+    if (rb.stop === stop) return;
+    rb.stop = stop;
+    if (!fromSignal) {
+      const sig = this.layout.accessories.find((a) => a.type === 'signal' && a.block === bid);
+      if (sig) {
+        this.rt.acc[sig.id] = stop ? 0 : 1;
+        this._sendSignalState(sig, stop ? 0 : 1);
+      }
+    }
+    this.log('info', `${block.name}: ${stop ? 'STOP' : 'wolna droga'}`);
+    for (const lr of Object.values(this.rt.locos)) {
+      if (stop) {
+        if (lr.block === bid && lr.step > 0 && !lr.stop) this._scheduleStop(lr.address, bid, 'signal');
+      } else if (lr.stop && lr.stop.block === bid && lr.stop.reason === 'signal') {
+        this._clearStopTimer(lr.address);
+        const st = lr.stop;
+        lr.stop = null;
+        if (st.done && block.autoResume !== false && st.resumeStep > 0) {
+          this._applySpeed(lr.address, st.resumeStep, st.resumeFwd, 'auto');
+          this.log('info', `${this._locoName(lr.address)}: odjazd po zwolnieniu sygnału`);
+        }
+      }
+    }
+    this.emitState();
+  }
+
+  // ======================= wahadło =======================
+  _shuttleOf(addr) {
+    for (const cfg of this.layout.automations) {
+      const r = this.rt.shuttles[cfg.id];
+      if (r && r.running && Number(cfg.loco) === Number(addr)) return { cfg, rt: r };
+    }
+    return null;
+  }
+
+  startShuttle(id) {
+    const cfg = this.layout.automations.find((a) => a.id === id);
+    if (!cfg) throw new Error('Nie ma takiej automatyki');
+    const addr = Number(cfg.loco);
+    const lr = this.rt.locos[addr];
+    if (!lr) throw new Error('Wybierz lokomotywę');
+    if (!cfg.blockA || !cfg.blockB) throw new Error('Wybierz odcinki A i B');
+    if (lr.block !== cfg.blockA && lr.block !== cfg.blockB) {
+      throw new Error(`Lokomotywa musi stać na odcinku A albo B (teraz: ${this._block(lr.block)?.name || 'nieznane położenie'}). Ustaw ją na pulpicie.`);
+    }
+    const other = this._shuttleOf(addr);
+    if (other) this.stopShuttle(other.cfg.id, false);
+    this._clearTimers(addr);
+    lr.stop = null;
+    this.rt.shuttles[id] = { running: true, from: lr.block, departAt: null };
+    const toB = lr.block === cfg.blockA;
+    const fwd = toB ? cfg.dirToB !== false : cfg.dirToB === false;
+    this._applySpeed(addr, Number(cfg.step) || 40, fwd, 'auto');
+    this.log('ok', `Start: ${cfg.name}`);
+  }
+
+  stopShuttle(id, halt = true) {
+    const cfg = this.layout.automations.find((a) => a.id === id);
+    const r = this.rt.shuttles[id];
+    if (!cfg || !r) return;
+    r.running = false;
+    const addr = Number(cfg.loco);
+    this._clearTimers(addr);
+    const lr = this.rt.locos[addr];
+    if (lr) {
+      if (lr.stop && lr.stop.reason === 'shuttle') lr.stop = null;
+      if (halt && lr.step > 0) this._applySpeed(addr, 0, lr.fwd, 'auto');
+    }
+    this.log('info', `Stop: ${cfg.name}`);
+    this.emitState();
+  }
+
+  // ======================= kalibracja =======================
+  startCalib({ loco, block, step, mode }) {
+    const addr = Number(loco);
+    const lo = this._loco(addr);
+    const b = this._block(block);
+    if (!lo || !b) throw new Error('Wybierz lokomotywę i odcinek pomiarowy');
+    if (mode !== 'brake' && !(Number(b.length) > 0)) throw new Error('Podaj długość odcinka pomiarowego');
+    const st = Math.max(1, Math.min(this.maxStep(lo), Number(step) || Math.round(this.maxStep(lo) / 3)));
+    this.rt.calib = { loco: addr, block, step: st, mode: mode || 'speed', phase: 'wait', results: [] };
+    const lr = this.rt.locos[addr];
+    this._applySpeed(addr, this.rt.calib.step, lr.fwd, 'auto');
+    this.log('info', `Kalibracja ${lo.name}: stopień ${this.rt.calib.step}, odcinek „${b.name}”`);
+    this.emitState();
+  }
+
+  stopCalib(halt) {
+    const c = this.rt.calib;
+    this.rt.calib = null;
+    if (c && halt) this._applySpeed(c.loco, 0, this.rt.locos[c.loco].fwd, 'auto');
+    this.emitState();
+  }
+
+  _calibOnEnter(addr, bid, t) {
+    const c = this.rt.calib;
+    if (!c || c.loco !== addr) return;
+    const loco = this._loco(addr);
+    if (c.mode === 'brake') {
+      if (bid === c.block) {
+        this._applySpeed(addr, 0, this.rt.locos[addr].fwd, 'auto');
+        c.phase = 'measure';
+        this.log('info', 'Test hamowania: zmierz odległość od początku odcinka do czoła lokomotywy');
+      }
+      return;
+    }
+    if (bid === c.block) {
+      const lr = this.rt.locos[addr];
+      // pomiar ma sens tylko przy stałej prędkości (dekoder mógł jeszcze przyspieszać – CV3)
+      if ((lr.eff ?? lr.step) < c.step - 0.5 || lr.step !== c.step) {
+        c.phase = 'wait';
+        this.log('warn', `Pomiar ${loco.name}: lokomotywa jeszcze przyspiesza – ten przejazd pomijam. Ruszaj dalej od odcinka pomiarowego.`);
+        return;
+      }
+      c.phase = 'timing';
+      c.t0 = t;
+    } else if (c.phase === 'timing') {
+      // sposób 1: od wjazdu na odcinek pomiarowy do wjazdu na następny odcinek z czujnikiem
+      this._calibRecord((t - c.t0) / 1000, Number(this._block(c.block).length), 'do następnego odcinka');
+    }
+  }
+
+  // sposób 2: od wjazdu na odcinek do jego zwolnienia (gdy za odcinkiem nie ma czujnika).
+  // Lokomotywa przejeżdża wtedy długość odcinka + swoją „długość wykrywaną” (od pierwszego do ostatniego zasilanego koła).
+  _calibOnFree(bid, t) {
+    const c = this.rt.calib;
+    if (!c || c.mode !== 'speed' || c.phase !== 'timing' || bid !== c.block) return;
+    const loco = this._loco(c.loco);
+    const det = Number(loco.detLen) || 0;
+    if (!det) {
+      c.phase = 'wait';
+      this.log('error', `Pomiar ${loco.name}: wpisz „długość wykrywaną” lokomotywy (zakładka Lokomotywy → Kalibracja) – bez niej nie da się policzyć prędkości przy wyjeździe z odcinka`);
+      this.emitState();
+      return;
+    }
+    const delay = Number(this.layout.settings.sensorOffDelayMs) || 0;
+    this._calibRecord((t - c.t0 - delay) / 1000, Number(this._block(c.block).length) + det, 'wjazd → zwolnienie odcinka');
+  }
+
+  _calibRecord(dt, dist, how) {
+    const c = this.rt.calib;
+    const loco = this._loco(c.loco);
+    c.phase = 'wait';
+    if (!(dt > 0.2)) { this.log('warn', `Pomiar ${loco.name}: zbyt krótki czas – pomijam`); return; }
+    const cms = dist / dt;
+    c.results.push(+cms.toFixed(2));
+    const avg = c.results.reduce((a, b) => a + b, 0) / c.results.length;
+    const table = (loco.speedTable || []).filter((p) => p.step !== c.step);
+    table.push({ step: c.step, cms: +avg.toFixed(2) });
+    table.sort((a, b) => a.step - b.step);
+    this._patch('locos', loco.id, 'speedTable', table);
+    this.log('ok', `Pomiar ${loco.name}: stopień ${c.step} = ${cms.toFixed(1)} cm/s, ${dist} cm w ${dt.toFixed(2)} s (${how}); średnia ${avg.toFixed(1)} z ${c.results.length}`);
+    this.emitState();
+  }
+
+  saveBrake(cm) {
+    const c = this.rt.calib;
+    if (!c || c.mode !== 'brake') throw new Error('Brak aktywnego testu hamowania');
+    const loco = this._loco(c.loco);
+    const table = (loco.brakeTable || []).filter((p) => p.step !== c.step);
+    table.push({ step: c.step, cm: Number(cm), cv4: Number(loco.cv4) || 0 });
+    table.sort((a, b) => a.step - b.step);
+    this._patch('locos', loco.id, 'brakeTable', table);
+    c.phase = 'wait';
+    this.log('ok', `Droga hamowania ${loco.name}: stopień ${c.step} = ${cm} cm`);
+    this.emitState();
+  }
+
+  // ======================= symulacja =======================
+  simOccupy(bid, occ, locoAddr) {
+    if (this.layout.settings.mode !== 'sim' || !this.fake) throw new Error('Dostępne tylko w trybie symulacji');
+    const b = this._block(bid);
+    if (!b) throw new Error('Nie ma takiego odcinka');
+    let key = b.sensor || this.simSensors[bid];
+    if (!key) {
+      const used = new Set([...this.layout.blocks.map((x) => x.sensor), ...Object.values(this.simSensors)]);
+      for (const d of FakeZ21.detectors()) {
+        for (let p = 0; p < 8 && !key; p++) {
+          const k = `can:${hex4(d.nid)}:${p}`;
+          if (!used.has(k)) key = k;
+        }
+      }
+      if (!key) throw new Error('Brak wolnych wejść w symulatorze');
+      this.simSensors[bid] = key;
+      this.sensorIndex[key] = bid;
+    }
+    const m = /^can:([0-9a-f]{4}):(\d+)$/.exec(key);
+    if (m) this.fake.setOccupancy(parseInt(m[1], 16), Number(m[2]), occ, Number(locoAddr) || 0);
+    else { this._sensorObj(key, { label: key }); this._sensor(key, occ); }
+  }
+
+  // ======================= polecenia z interfejsu =======================
+  async command(c) {
+    const addr = Number(c.addr);
+    switch (c.cmd) {
+      case 'power': this.z21.setPower(!!c.on); return {};
+      case 'estop':
+        this.z21.emergencyStop();
+        for (const id of Object.keys(this.rt.shuttles)) this.stopShuttle(id, false);
+        for (const lr of Object.values(this.rt.locos)) {
+          this._clearTimers(lr.address);
+          if (lr.step > 0) lr.lastMoveAt = Date.now();
+          lr.step = 0;
+          lr.pos = { cm: this._pos(lr), t: Date.now(), v: 0 };
+          lr.eff = 0;
+          if (lr.stop) lr.stop.done = true;
+        }
+        this.rt.calib = null;
+        this.emitState();
+        return {};
+      case 'drive': this.drive(addr, Number(c.step), !!c.fwd); return {};
+      case 'loco_estop': {
+        const lr = this.rt.locos[addr];
+        if (lr) { this.z21.locoEmergencyStop(addr, lr.fwd, this._loco(addr).steps); lr.eff = 0; this._applySpeed(addr, 0, lr.fwd, 'manual'); }
+        return {};
+      }
+      case 'fn': {
+        const lr = this.rt.locos[addr];
+        const on = c.on === undefined ? !(lr && lr.fn[c.fn]) : !!c.on;
+        if (lr) lr.fn[c.fn] = on;
+        this.z21.setFunction(addr, Number(c.fn), on);
+        this.emitState();
+        return {};
+      }
+      case 'acc': this.setAcc(c.id, c.state); return {};
+      case 'aspect': this.setAspect(c.id, c.idx); return {};
+      case 'acc_raw': this.z21.setTurnout(Number(c.address), Number(c.out) ? 1 : 0); return {};
+      case 'block_stop': this.setBlockStop(c.block, !!c.stop); return {};
+      case 'set_loco_block': {
+        const lr = this.rt.locos[addr];
+        if (!lr) throw new Error('Nie ma takiej lokomotywy');
+        this._clearStopTimer(addr);
+        lr.stop = null;
+        lr.prevBlock = lr.block;
+        lr.block = c.block || null;
+        lr.lastBlock = null;
+        lr.enteredAt = Date.now();
+        lr.enterSrc = 'ręcznie';
+        lr.pos = { cm: Number(c.pos) || 0, t: Date.now(), v: this.speedCms(this._loco(addr), lr.step) };
+        this.log('info', `${this._locoName(addr)} ustawiona na „${this._block(c.block)?.name || '—'}”`);
+        this.emitState();
+        return {};
+      }
+      case 'sim_occupy': this.simOccupy(c.block, !!c.occupied, c.loco); return {};
+      case 'learn':
+        this.rt.learn = c.block ? { block: c.block, t: Date.now() } : null;
+        this.emitState();
+        return {};
+      case 'cv_read': return { value: await this.z21.cv('read', Number(c.cv)) };
+      case 'cv_write': return { value: await this.z21.cv('write', Number(c.cv), Number(c.value)) };
+      case 'pom_write': return { value: await this.z21.cv('pomWrite', Number(c.cv), Number(c.value), addr) };
+      case 'pom_read': return { value: await this.z21.cv('pomRead', Number(c.cv), 0, addr) };
+      case 'calib_start': this.startCalib(c); return {};
+      case 'calib_stop': this.stopCalib(!!c.halt); return {};
+      case 'calib_brake': this.saveBrake(c.cm); return {};
+      case 'shuttle_start': this.startShuttle(c.id); return {};
+      case 'shuttle_stop': this.stopShuttle(c.id, true); return {};
+      case 'reconnect': this.applyConnection(); return {};
+      case 'query_detectors': this.z21.queryDetectors(this._knownNids()); return {};
+      case 'log_clear': this.logBuf = []; this.emitState(); return {};
+      default: throw new Error('Nieznane polecenie: ' + c.cmd);
+    }
+  }
+
+  // ======================= pomocnicze =======================
+  _block(id) { return this.layout.blocks.find((b) => b.id === id); }
+  _loco(addr) { return this.layout.locos.find((l) => l.address === Number(addr)); }
+  _locoName(addr) { return this._loco(addr)?.name || `Lok ${addr}`; }
+
+  log(level, msg) {
+    const e = { t: Date.now(), level, msg };
+    this.logBuf.push(e);
+    if (this.logBuf.length > 300) this.logBuf.splice(0, this.logBuf.length - 300);
+    const ts = new Date(e.t).toLocaleTimeString('pl-PL');
+    console.log(`[${ts}] ${level.toUpperCase().padEnd(5)} ${msg}`);
+    this.emitState();
+  }
+
+  emitState() {
+    this._saveRuntime();
+    if (this._stTimer) return;
+    this._stTimer = setTimeout(() => {
+      this._stTimer = null;
+      this.emit('state', this.snapshot());
+    }, 60);
+  }
+
+  snapshot() {
+    const now = Date.now();
+    const locos = {};
+    for (const [a, lr] of Object.entries(this.rt.locos)) {
+      const loco = this._loco(a);
+      locos[a] = {
+        ...lr,
+        posCm: lr.block ? Math.round(Math.max(0, Math.min(Number(this._block(lr.block)?.length) || Infinity, this._pos(lr)))) : null,
+        eff: lr.eff !== undefined ? +lr.eff.toFixed(1) : lr.step,
+        cms: loco ? +this.speedCms(loco, lr.eff ?? lr.step).toFixed(1) : 0,
+      };
+    }
+    const shuttles = {};
+    for (const [id, r] of Object.entries(this.rt.shuttles)) shuttles[id] = r;
+    const s = this.layout.settings;
+    return {
+      t: now,
+      conn: { mode: s.mode, host: s.host, online: this.z21.online, info: this.z21.info, track: this.z21.track, sys: this.z21.sys, detMsgs: this.detMsgs, lastDetAt: this.lastDetAt },
+      missingSensors: this._missingSensors(),
+      blocks: this.rt.blocks,
+      locos,
+      acc: this.rt.acc,
+      aspect: this.rt.aspect || {},
+      sensors: this.rt.sensors,
+      simSensors: this.simSensors,
+      shuttles,
+      calib: this.rt.calib,
+      learn: this.rt.learn,
+      graph: this.graph,
+      log: this.logBuf.slice(-150),
+    };
+  }
+}
+
+module.exports = { Engine };
