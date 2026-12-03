@@ -604,7 +604,15 @@ class Engine extends EventEmitter {
         this._applySpeed(addr, this._stepForKmh(loco, s.kmh), fwd, 'auto');
         const ms = (Number(s.sec) || 0) * 1000;
         run.until = Date.now() + ms;
-        await waitUntil(() => Date.now() >= run.until, `Jazda ${s.kmh} km/h ${fwd ? 'naprzód' : 'wstecz'} przez ${s.sec} s`);
+        let early = null;
+        await waitUntil(() => {
+          if (!early && lr.step === 0) {
+            const why = { deadend: 'ochrona przed ślepym torem', block: 'zajęty następny odcinek', signal: 'semafor STOP' }[lr.stop && lr.stop.reason] || 'zatrzymana z innego pulpitu lub STOP';
+            early = why;
+            this.log('warn', `Scenariusz „${sc.name}”: lokomotywa zatrzymana przed upływem ${s.sec} s – ${why}`);
+          }
+          return Date.now() >= run.until;
+        }, `Jazda ${s.kmh} km/h ${fwd ? 'naprzód' : 'wstecz'} przez ${s.sec} s`);
         run.until = null;
         this._applySpeed(addr, 0, lr.fwd, 'auto'); // zatrzymaj także gdy scenariusz przerwano w trakcie
         await waitUntil(() => (lr.eff || 0) === 0, 'Hamowanie…');
@@ -790,13 +798,14 @@ class Engine extends EventEmitter {
     // automatyka nie wyprowadzi lokomotywy z odcinka na ślepy tor (kozioł / koniec toru) – stanie przed końcem odcinka
     if (this.layout.settings.deadEndGuard !== false) {
       const tw = this._towards(lr);
-      const auto = lr.block && tw && (lr.step > 0 || (lr.stop && lr.stop.reason === 'deadend')) && this._automated(lr.address);
+      // tylko gdy położenie na odcinku jest znane z prawdziwego wjazdu (nie po ręcznym ustawieniu / restarcie)
+      const auto = lr.block && tw && lr.pos && lr.pos.known && (lr.step > 0 || (lr.stop && lr.stop.reason === 'deadend')) && this._automated(lr.address);
       const accState = (t) => [this.rt.acc[t.acc] || 0, t.acc2 ? this.rt.acc[t.acc2] || 0 : 0];
       const dead = auto && Track.traceExit(this.layout.tiles, this.tileIdx, lr.block, tw, accState).deadEnd;
       const st0 = lr.stop;
       if (dead && lr.step > 0 && !st0) {
         this._scheduleStop(lr.address, lr.block, 'deadend');
-        this.log('warn', `${loco.name}: za „${this._block(lr.block)?.name}” tor się kończy – automatyka zatrzymuje lokomotywę przed końcem odcinka`);
+        this.log('warn', `${loco.name}: za „${this._block(lr.block)?.name}” tor się kończy – automatyka zatrzyma lokomotywę przed końcem odcinka (ok. ${Math.round(lr.pos.cm)} cm od wjazdu)`);
       } else if (st0 && st0.reason === 'deadend' && !dead) {
         this._clearStopTimer(lr.address);
         lr.stop = null;
