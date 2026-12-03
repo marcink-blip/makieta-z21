@@ -796,7 +796,7 @@ class Engine extends EventEmitter {
 
   _blockGuard(lr, loco) {
     // automatyka nie wyprowadzi lokomotywy z odcinka na ślepy tor (kozioł / koniec toru) – stanie przed końcem odcinka
-    if (this.layout.settings.deadEndGuard !== false) {
+    if (this.layout.settings.deadEndGuard === true) { // domyślnie wyłączone
       const tw = this._towards(lr);
       // tylko gdy położenie na odcinku jest znane z prawdziwego wjazdu (nie po ręcznym ustawieniu / restarcie)
       const auto = lr.block && tw && lr.pos && lr.pos.known && (lr.step > 0 || (lr.stop && lr.stop.reason === 'deadend')) && this._automated(lr.address);
