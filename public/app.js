@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.6.0'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.6.1'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -951,11 +951,12 @@ function routesCard() {
       <td>${aspOpts}</td>
       <td>${(r.sets || []).map((s) => `${esc(accById(s.acc)?.name || '?')}: ${s.state ? 'poz. 2' : 'poz. 1'}`).join('<br>') || '<span class="muted">brak zwrotnic</span>'}</td>
       <td><label class="chk small" title="Po dojeździe pociągu na tor docelowy trasa się zwalnia, a semafor wraca na STOP"><input type="checkbox" ${r.autoRelease !== false ? 'checked' : ''} data-path="${p}.autoRelease"> auto</label></td>
+      <td><label class="chk small" title="Gdy na drodze stoi inny pociąg, program poszuka wolnego objazdu z A do B"><input type="checkbox" ${r.noDetour ? '' : 'checked'} data-act-change="route-detour" data-id="${r.id}"> objazd</label></td>
       <td><button class="btn sm danger" data-act="route-del" data-id="${r.id}">${ic('trash')}</button></td></tr>`;
   }).join('');
   return `<section class="card">
     <div class="card-h"><h2>${ic('route')}Trasy (drogi przebiegu)</h2></div>
-    ${list.length ? `<div class="tscroll"><table class="t"><thead><tr><th>Nazwa</th><th>Semafor</th><th>Obraz</th><th>Zwrotnice</th><th>Zwolnij po dojeździe</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+    ${list.length ? `<div class="tscroll"><table class="t"><thead><tr><th>Nazwa</th><th>Semafor</th><th>Obraz</th><th>Zwrotnice</th><th>Zwolnij po dojeździe</th><th>Szukaj objazdu</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
     <p class="hint">Nową trasę tworzysz na pulpicie: okno „Trasy” → „Nowa trasa”, potem klikasz tor początkowy i docelowy. Program sam wylicza ustawienie zwrotnic i obraz semafora (Hp2, gdy droga prowadzi przez rozjazd w bok).</p>
   </section>`;
 }
@@ -1258,6 +1259,7 @@ const ACTC = {
     redrawPlan();
   },
   'ed-block': (el) => { S.ed.block = el.value; },
+  'route-detour': (el) => { const r = (L().routes || []).find((x) => x.id === el.dataset.id); if (r) { if (el.checked) delete r.noDetour; else r.noDetour = true; changed(false); } },
   'asp-role': (el) => { const a = accById(el.dataset.id); if (!a) return; a[el.dataset.role] = Number(el.dataset.i); changed(true); },
   'sensor-pick': (el) => {
     const b = blockById(el.dataset.id);

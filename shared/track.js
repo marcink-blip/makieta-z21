@@ -133,7 +133,10 @@
 
   // ---------- trasy (drogi przebiegu) ----------
   // Najkrótsza droga po torach z pola `from` do pola `to`. Wynik: [{x, y, r}] – r = indeks trasy w kafelku.
-  function findPath(tiles, idx, from, to) {
+  // avoid(tile) = true → tego pola nie wolno użyć (np. odcinek zajęty przez inny pociąg)
+  // opts.startEnd / opts.endEnd – wymagany koniec wyjazdu z A i wjazdu do B (żeby objazd nie zmuszał do zawracania)
+  function findPath(tiles, idx, from, to, avoid, opts) {
+    opts = opts || {};
     const A = idx.get(key(from.x, from.y));
     const Z = idx.get(key(to.x, to.y));
     if (!A || !Z || A === Z) return null;
@@ -142,9 +145,11 @@
     tileRoutes(A).forEach((r, ri) => {
       if (r.length < 2) return;
       for (const e of r) {
+        if (opts.startEnd !== undefined && e !== opts.startEnd) continue;
         const n = neighbor(A, e, idx);
         if (!n) continue;
         const k = key(n.tile.x, n.tile.y) + ':' + n.dir;
+        if (avoid && n.tile !== Z && avoid(n.tile)) continue;
         if (!prev.has(k)) { prev.set(k, { pk: null, x: A.x, y: A.y, r: ri }); q.push(n); }
       }
     });
@@ -152,7 +157,7 @@
       const { tile, dir } = q.shift();
       const k = key(tile.x, tile.y) + ':' + dir;
       const rs = tileRoutes(tile);
-      if (tile === Z) {
+      if (tile === Z && (opts.endEnd === undefined || dir === opts.endEnd)) {
         const path = [{ x: tile.x, y: tile.y, r: Math.max(0, rs.findIndex((r) => r.includes(dir))) }];
         let p = prev.get(k);
         while (p) { path.unshift({ x: p.x, y: p.y, r: p.r }); p = p.pk ? prev.get(p.pk) : null; }
@@ -164,10 +169,29 @@
         const n = neighbor(tile, out, idx);
         if (!n) return;
         const nk = key(n.tile.x, n.tile.y) + ':' + n.dir;
+        if (avoid && n.tile !== Z && avoid(n.tile)) return;
         if (!prev.has(nk)) { prev.set(nk, { pk: k, x: tile.x, y: tile.y, r: ri }); q.push(n); }
       });
     }
     return null;
+  }
+
+  // Kierunek, w którym droga wyjeżdża z pierwszego pola i wjeżdża do ostatniego.
+  function pathEnds(idx, path) {
+    if (!path || path.length < 2) return {};
+    const A = idx.get(key(path[0].x, path[0].y));
+    const Z = idx.get(key(path[path.length - 1].x, path[path.length - 1].y));
+    const res = {};
+    for (const e of tileEnds(A)) {
+      const n = neighbor(A, e, idx);
+      if (n && n.tile.x === path[1].x && n.tile.y === path[1].y) res.startEnd = e;
+    }
+    const pz = path[path.length - 2];
+    for (const e of tileEnds(Z)) {
+      const n = neighbor(Z, e, idx);
+      if (n && n.tile.x === pz.x && n.tile.y === pz.y) res.endEnd = e;
+    }
+    return res;
   }
 
   // Jak ustawić zwrotnice dla drogi: [{acc, state}] + czy droga prowadzi przez rozjazd „w bok”.
@@ -274,5 +298,5 @@
     return tile.swap ? [b, a] : [a, b];
   }
 
-  return { DX, DY, TYPES, key, activeRoutes, dslipStates, blockEnds, endReaches, nextBlock, findPath, pathSettings, DSLIP2, DSLIP2_INV, tileRoutes, tileEnds, indexTiles, neighbor, exitsFrom, blockGraph, openEnds };
+  return { DX, DY, TYPES, key, activeRoutes, dslipStates, blockEnds, endReaches, nextBlock, findPath, pathSettings, pathEnds, DSLIP2, DSLIP2_INV, tileRoutes, tileEnds, indexTiles, neighbor, exitsFrom, blockGraph, openEnds };
 });

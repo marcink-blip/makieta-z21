@@ -833,13 +833,28 @@ class Engine extends EventEmitter {
       const t = this.tileIdx.get(Track.key(p.x, p.y));
       if (!t || !Track.tileRoutes(t)[p.r]) throw new Error(`Trasa „${r.name}” nie pasuje do obecnego planu – utwórz ją ponownie`);
     }
-    const { sets, diverging } = Track.pathSettings(this.tileIdx, r.path);
+    // odcinki po drodze zajęte przez inny pociąg → szukamy objazdu z A do B
+    let path = r.path;
+    let detour = false;
+    const fromBlock = this.tileIdx.get(Track.key(r.from.x, r.from.y))?.block || null;
+    const busy = (t) => t.block && t.block !== fromBlock && t.block !== r.toBlock && this.rt.blocks[t.block]?.occupied;
+    const busyOnPath = [...new Set(path.map((p) => this.tileIdx.get(Track.key(p.x, p.y))).filter((t) => t && busy(t)).map((t) => t.block))];
+    if (busyOnPath.length) {
+      const names = busyOnPath.map((b) => `„${this._block(b)?.name}”`).join(', ');
+      const alt = r.noDetour ? null : Track.findPath(this.layout.tiles, this.tileIdx, r.from, r.to, busy, Track.pathEnds(this.tileIdx, r.path));
+      if (!alt) throw new Error(`Droga trasy „${r.name}” jest zajęta (${names}) i nie ma wolnego objazdu`);
+      path = alt;
+      detour = true;
+      const via = [...new Set(alt.map((p) => this.tileIdx.get(Track.key(p.x, p.y))?.block).filter((b) => b && b !== fromBlock && b !== r.toBlock))].map((b) => `„${this._block(b)?.name}”`).join(', ');
+      this.log('warn', `Trasa „${r.name}”: ${names} zajęty – objazd${via ? ' przez ' + via : ''}`);
+    }
+    const { sets, diverging } = Track.pathSettings(this.tileIdx, path);
     // konflikt z inną ustawioną trasą (ta sama zwrotnica w innym położeniu)
     for (const [oid, o] of Object.entries(this.rt.routes || {})) {
       if (oid === id || !o) continue;
       const other = this._route(oid);
       if (!other) continue;
-      const os = Track.pathSettings(this.tileIdx, other.path).sets;
+      const os = Track.pathSettings(this.tileIdx, o.path || other.path).sets;
       const clash = sets.find((s) => os.some((x) => x.acc === s.acc && x.state !== s.state));
       if (clash) throw new Error(`Konflikt z ustawioną trasą „${other.name}” (${this.layout.accessories.find((a) => a.id === clash.acc)?.name}). Najpierw ją zwolnij.`);
     }
@@ -847,14 +862,21 @@ class Engine extends EventEmitter {
       throw new Error(`Tor docelowy „${this._block(r.toBlock)?.name}” jest zajęty`);
     }
     this.rt.routes = this.rt.routes || {};
-    this.rt.routes[id] = { active: true, setAt: Date.now(), diverging };
+    // semafor: wybrany w trasie, ale przy objeździe tylko jeśli stoi na nowej drodze (inaczej semafor z objazdu)
+    const sigOnPath = path.map((p) => this.tileIdx.get(Track.key(p.x, p.y))).filter((t) => t && t.type === 'signal' && t.acc).map((t) => t.acc);
+    let sigId = r.signal || null;
+    if (detour && sigId) {
+      const onOld = r.path.some((p) => { const t = this.tileIdx.get(Track.key(p.x, p.y)); return t && t.acc === sigId; });
+      if (onOld && !sigOnPath.includes(sigId)) sigId = sigOnPath[0] || null;
+    }
+    this.rt.routes[id] = { active: true, setAt: Date.now(), diverging, detour, path, signal: sigId };
     this._routeSetting = true;
     for (const s of sets) this.setAcc(s.acc, s.state); // zawsze wysyłamy – makieta mogła być przestawiona ręcznie
     this._routeSetting = false;
-    const sig = r.signal && this.layout.accessories.find((a) => a.id === r.signal);
+    const sig = sigId && this.layout.accessories.find((a) => a.id === sigId);
     if (sig) {
       if (this._hasAspects(sig)) {
-        let idx = r.aspect;
+        let idx = sig.id === r.signal ? r.aspect : 'auto';
         if (idx === undefined || idx === null || idx === 'auto') {
           const slow = sig.aspects.findIndex((x) => x.look === 'slow' || /hp ?2|ogranicz/i.test(x.name || ''));
           idx = diverging && slow >= 0 ? slow : Number(sig.goAspect ?? 1);
@@ -862,15 +884,17 @@ class Engine extends EventEmitter {
         this.setAspect(sig.id, Number(idx));
       } else this.setAcc(sig.id, 1);
     }
-    this.log('ok', `Trasa „${r.name}” ustawiona${sig ? ` – ${sig.name}: ${diverging ? 'jazda przez rozjazd w bok' : 'jazda'}` : ''}`);
+    this.log('ok', `Trasa „${r.name}” ustawiona${detour ? ' (objazd)' : ''}${sig ? ` – ${sig.name}: ${diverging ? 'jazda przez rozjazd w bok' : 'jazda'}` : ''}`);
     this.emitState();
   }
 
   releaseRoute(id, why) {
     const r = this._route(id);
     if (!this.rt.routes || !this.rt.routes[id]) return;
+    const act = this.rt.routes[id];
     delete this.rt.routes[id];
-    const sig = r && r.signal && this.layout.accessories.find((a) => a.id === r.signal);
+    const sigId = act.signal !== undefined ? act.signal : r && r.signal;
+    const sig = sigId && this.layout.accessories.find((a) => a.id === sigId);
     if (sig && r.signalBack !== false) {
       if (this._hasAspects(sig)) this.setAspect(sig.id, Number(sig.stopAspect ?? 0));
       else this.setAcc(sig.id, 0);
@@ -885,7 +909,7 @@ class Engine extends EventEmitter {
     for (const id of Object.keys(this.rt.routes)) {
       const r = this._route(id);
       if (!r) continue;
-      const s = Track.pathSettings(this.tileIdx, r.path).sets.find((x) => x.acc === accId);
+      const s = Track.pathSettings(this.tileIdx, this.rt.routes[id].path || r.path).sets.find((x) => x.acc === accId);
       if (s && s.state !== state) this.releaseRoute(id, 'przestawiono zwrotnicę');
     }
   }

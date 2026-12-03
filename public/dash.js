@@ -139,7 +139,7 @@ function mountPanel() {
 function livePanel() {
   const host = $('#panelSvg');
   if (!host || !S.st) return;
-  const active = Object.keys(S.st.routes || {}).map((id) => (L().routes || []).find((r) => r.id === id)).filter(Boolean).map((r) => r.path);
+  const active = Object.entries(S.st.routes || {}).map(([id, a]) => a.path || (L().routes || []).find((r) => r.id === id)?.path).filter(Boolean);
   host.innerHTML = Render.svg(L(), S.st, { mode: 'panel', C: 40, vb: planVB(), routes: active, preview: S.routePick?.path, pickFrom: S.routePick?.from });
   drawRouteBar();
   for (const w of D().wins) fillWin(w, false);
@@ -269,7 +269,7 @@ const WBODY = {
     const list = L().routes || [];
     const act = S.st?.routes || {};
     return `<div class="wlist">${list.map((r) => `<div class="arow"><span class="dot ${act[r.id] ? 'g' : ''}"></span>
-        <span class="nm">${esc(r.name)}<small>${(r.sets || []).length} napędów${r.signal ? ' · ' + esc(accById(r.signal)?.name || '') : ''}${r.diverging ? ' · Hp2' : ''}</small></span>
+        <span class="nm">${esc(r.name)}<small>${act[r.id]?.detour ? '<b style="color:var(--yellow)">objazd</b> · ' : ''}${(r.sets || []).length} napędów${r.signal ? ' · ' + esc(accById(r.signal)?.name || '') : ''}${r.diverging ? ' · Hp2' : ''}</small></span>
         ${act[r.id] ? `<button class="chip red" data-act="route-release" data-id="${r.id}">Zwolnij</button>` : `<button class="chip green" data-act="route-set" data-id="${r.id}">Ustaw</button>`}</div>`).join('') || '<div class="empty small">Brak tras.</div>'}</div>
       <div class="row2" style="grid-template-columns:1fr"><button class="btn" data-act="route-new">${ic('plus')}Nowa trasa (kliknij na planie)</button></div>`;
   },
