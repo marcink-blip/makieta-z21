@@ -498,3 +498,6 @@ kbd { display: inline-block; min-width: 20px; text-align: center; background: va
 .aspbtn:hover { background: var(--hover); }
 .aspbtn.on { border-color: var(--blue2); background: var(--blue-soft); box-shadow: 0 0 0 2px rgba(31, 111, 235, .2); }
 .aspbtn svg { width: 22px; height: 40px; flex: none; }
+
+.pop .dirrow { align-items: center; margin-top: 8px; }
+.pop .dirrow .btn { min-width: 40px; }

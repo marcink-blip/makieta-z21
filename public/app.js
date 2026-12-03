@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.5.0'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.5.1'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -125,6 +125,30 @@ function brakeRaw(l, step) {
   }
   const t = ((l.cv4 || 0) * 0.896 * step) / maxStep(l);
   return (v * t) / 2 + latency;
+}
+
+// Kierunek na planie: strona A = lewo/góra, B = prawo/dół (zależnie od ułożenia odcinka)
+function dirArrow(bid, side) {
+  const v = (S.st?.blockAxis?.[bid] || 'h') === 'v';
+  return side === 'A' ? (v ? '▲' : '◀') : side === 'B' ? (v ? '▼' : '▶') : '';
+}
+function dirLabel(bid, side) {
+  const v = (S.st?.blockAxis?.[bid] || 'h') === 'v';
+  if (side === 'A') return v ? '▲ jadące w górę' : '◀ jadące w lewo';
+  if (side === 'B') return v ? '▼ jadące w dół' : '▶ jadące w prawo';
+  return 'w obu kierunkach';
+}
+function stopDirSelect(path, bid, value) {
+  return `<select data-path="${path}" data-re title="Których pociągów dotyczy STOP i ograniczenie prędkości">${['both', 'A', 'B'].map((k) => `<option value="${k}" ${(value || 'both') === k ? 'selected' : ''}>${dirLabel(bid, k === 'both' ? null : k)}</option>`).join('')}</select>`;
+}
+// po której stronie odcinka stoi semafor na planie → których pociągów dotyczy
+function signalSideFromPlan(a) {
+  const t = L().tiles.find((x) => x.acc === a.id);
+  const own = L().tiles.filter((x) => x.block === a.block);
+  if (!t || !own.length) return null;
+  const v = (S.st?.blockAxis?.[a.block] || 'h') === 'v';
+  const c = own.reduce((s, x) => s + (v ? x.y : x.x), 0) / own.length;
+  return (v ? t.y : t.x) < c ? 'A' : 'B';
 }
 
 function blockOptions(sel, withNone = true) {
@@ -623,6 +647,7 @@ function renderBlocks() {
       <td><label class="chk"><input type="checkbox" ${b.autoResume !== false ? 'checked' : ''} data-path="${p}.autoResume"></label></td>
       <td>${nTiles || '<span style="color:var(--warn)">0</span>'}</td>
       <td class="small">${locos || '<span class="muted">—</span>'}</td>
+      <td>${(() => { const sig = L().accessories.find((x) => x.type === 'signal' && x.block === b.id); return sig ? `<span class="small muted" title="Ustawiasz w Akcesoriach przy semaforze">${esc(dirLabel(b.id, sig.stopDir && sig.stopDir !== 'both' ? sig.stopDir : null))} (semafor)</span>` : stopDirSelect(p + '.stopDir', b.id, b.stopDir); })()}</td>
       <td><button class="btn sm ${rb.stop ? 'ok' : ''}" data-act="block-stop" data-id="${b.id}">${rb.stop ? 'Zwolnij' : 'STOP'}</button></td>
       <td><button class="btn sm danger" data-act="block-del" data-id="${b.id}">${ic("trash")}Usuń</button></td>
     </tr>`;
@@ -633,7 +658,7 @@ function renderBlocks() {
         Program co kilka sekund pyta centralkę o stan. Jeśli Z21 nie odpowiada na pytanie, stan pojawi się przy pierwszej zmianie – wystarczy, że pociąg ruszy albo zjedzie z odcinka.
         Wiadomości z detektorów od startu: ${st.conn?.detMsgs ?? 0}. <button class="btn sm" data-act="query-det">${ic('refresh')}Zapytaj teraz</button></div>` : ''}
       <div class="card-h"><h2>Odcinki izolowane (bloki)</h2><button class="btn pri" data-act="block-add">${ic("plus")}Dodaj odcinek</button></div>
-      <div class="tscroll"><table class="t"><thead><tr><th></th><th>Kolor</th><th>Nazwa</th><th>Długość [cm]</th><th>Margines [cm]</th><th>Czujnik</th><th>Auto-odjazd</th><th>Pól</th><th>Lokomotywy</th><th>Sygnał</th><th></th></tr></thead>
+      <div class="tscroll"><table class="t"><thead><tr><th></th><th>Kolor</th><th>Nazwa</th><th>Długość [cm]</th><th>Margines [cm]</th><th>Czujnik</th><th>Auto-odjazd</th><th>Pól</th><th>Lokomotywy</th><th>STOP dotyczy</th><th>Sygnał</th><th></th></tr></thead>
       <tbody>${rows.join('') || '<tr><td colspan="11" class="empty">Brak odcinków – dodaj pierwszy.</td></tr>'}</tbody></table></div>
     </section>
     <section class="card small">
@@ -842,6 +867,8 @@ function signalCard(a) {
   return `<section class="card">
     <div class="card-h"><h2>${ic('signal')}${esc(a.name)} – obrazy sygnałowe</h2></div>
     <div class="row">
+      ${a.block ? `<label class="f">Zatrzymuje pociągi${stopDirSelect(p + '.stopDir', a.block, a.stopDir)}</label>
+        ${(() => { const sd = signalSideFromPlan(a); return sd && sd !== (a.stopDir || 'both') ? `<button class="btn" data-act="sig-dir-plan" data-id="${a.id}" data-side="${sd}" title="Semafor stoi na planie po tej stronie odcinka">Wg planu: ${esc(dirLabel(a.block, sd))}</button>` : ''; })()}` : ''}
       <label class="f">Szablon<select data-ui="sigTpl"><option value="db_ausfahr">${SIGNAL_TEMPLATES.db_ausfahr.name}</option><option value="db_block">${SIGNAL_TEMPLATES.db_block.name}</option></select></label>
       <label class="f">Adres bazowy (z aplikacji Z21)<input type="number" min="1" max="2048" value="${a.address}" data-path="${p}.address" data-type="int"></label>
       <button class="btn pri" data-act="asp-tpl" data-id="${a.id}">${ic('download')}Wczytaj szablon</button>
@@ -1148,6 +1175,7 @@ const ACT = {
     a.goAspect = 1;
     changed(true);
   },
+  'sig-dir-plan': (el) => { const a = accById(el.dataset.id); if (a) { a.stopDir = el.dataset.side; changed(true); } },
   'asp-clear': (el) => { const a = accById(el.dataset.id); if (a && confirm('Usunąć obrazy i wrócić do zwykłego semafora?')) { delete a.aspects; delete a.stopAspect; delete a.goAspect; changed(true); } },
   'asp-add': (el) => { const a = accById(el.dataset.id); a.aspects.push({ name: 'Nowy obraz', cmds: [{ addr: a.address, out: 0 }] }); changed(true); },
   'asp-del': (el) => {

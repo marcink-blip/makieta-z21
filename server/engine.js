@@ -65,6 +65,9 @@ class Engine extends EventEmitter {
   _rebuild() {
     const L = this.layout;
     this.graph = Track.blockGraph(L.tiles);
+    this.tileIdx = Track.indexTiles(L.tiles);
+    this.ends = {};
+    for (const b of L.blocks) this.ends[b.id] = Track.blockEnds(L.tiles, b.id, this.tileIdx);
     this.sensorIndex = {};
     const blocks = {};
     for (const b of L.blocks) {
@@ -240,7 +243,7 @@ class Engine extends EventEmitter {
     try {
       const r = JSON.parse(require('fs').readFileSync(this._runtimeFile(), 'utf8'));
       for (const [a, v] of Object.entries(r.locos || {})) {
-        this.rt.locos[a] = { address: Number(a), step: 0, fwd: v.fwd !== false, fn: [], block: v.block || null, lastBlock: v.lastBlock || null, enteredAt: 0, stop: null, pos: null, enterSrc: 'zapamiętane' };
+        this.rt.locos[a] = { address: Number(a), step: 0, fwd: v.fwd !== false, fn: [], block: v.block || null, lastBlock: v.lastBlock || null, orient: v.orient || null, exitSide: v.exitSide || null, enteredAt: 0, stop: null, pos: null, enterSrc: 'zapamiętane' };
       }
     } catch (_) { /* brak pliku */ }
   }
@@ -249,7 +252,7 @@ class Engine extends EventEmitter {
     this._rtSave = setTimeout(() => {
       this._rtSave = null;
       const locos = {};
-      for (const [a, l] of Object.entries(this.rt.locos)) locos[a] = { block: l.block, lastBlock: l.lastBlock || null, fwd: l.fwd };
+      for (const [a, l] of Object.entries(this.rt.locos)) locos[a] = { block: l.block, lastBlock: l.lastBlock || null, fwd: l.fwd, orient: l.orient || null, exitSide: l.exitSide || null };
       try { require('fs').writeFileSync(this._runtimeFile(), JSON.stringify({ locos })); } catch (_) { /* ignoruj */ }
     }, 1000);
   }
@@ -342,6 +345,7 @@ class Engine extends EventEmitter {
             this._applySpeed(lr.address, 0, lr.fwd, 'auto');
             this.log('error', `${name} opuściła „${block.name}” przed zatrzymaniem – STOP.`);
           }
+          lr.exitSide = this._towards(lr);
           lr.lastBlock = bid;
           lr.block = null;
           lr.offAt = now;
@@ -410,6 +414,7 @@ class Engine extends EventEmitter {
       }
     }
     const prev = lr.block;
+    const from = prev || lr.lastBlock;
     if (lr.stop && lr.stop.block === prev && prev !== bid) {
       if (!lr.stop.done) {
         this._clearStopTimer(addr);
@@ -430,6 +435,7 @@ class Engine extends EventEmitter {
     lr.pos = { cm: (v * (now - t)) / 1000, t: now };
     this.log('info', `${loco.name} → ${block.name} (${src})`);
 
+    this._learnDirection(lr, bid, from);
     this._calibOnEnter(addr, bid, t);
     this._recheckLimit(addr);
 
@@ -438,9 +444,65 @@ class Engine extends EventEmitter {
       sh.rt.from = bid;
       this._scheduleStop(addr, bid, 'shuttle');
     } else if (this.rt.blocks[bid].stop && lr.step > 0) {
-      this._scheduleStop(addr, bid, 'signal');
+      if (this._stopApplies(lr, bid)) this._scheduleStop(addr, bid, 'signal');
+      else this.log('info', `${loco.name}: sygnał na „${block.name}” dotyczy przeciwnego kierunku – przejazd`);
     }
     this.emitState();
+  }
+
+  // ---------- kierunek jazdy na planie ----------
+  // lr.orient = { block, fwdTo: 'A'|'B' } – do którego końca odcinka jedzie lokomotywa, gdy ma kierunek „do przodu”.
+  _other(side) { return side === 'A' ? 'B' : 'A'; }
+
+  _towards(lr) {
+    if (!lr.orient || !lr.block || lr.orient.block !== lr.block) return null;
+    return lr.fwd ? lr.orient.fwdTo : this._other(lr.orient.fwdTo);
+  }
+
+  _learnDirection(lr, bid, from) {
+    let entry = null;
+    if (from && from === bid) entry = lr.exitSide || null; // wraca na ten sam odcinek od strony, którą wyjechała
+    else if (from) {
+      const info = this.ends[bid];
+      const sides = new Set((info ? info.ends : []).filter((e) => Track.endReaches(e, from, this.tileIdx)).map((e) => e.side));
+      if (sides.size === 1) entry = [...sides][0];
+    }
+    if (entry) {
+      const towards = this._other(entry);
+      lr.orient = { block: bid, fwdTo: lr.fwd ? towards : entry, src: 'auto' };
+    } else if (!lr.orient || lr.orient.block !== bid) {
+      lr.orient = null;
+    }
+  }
+
+  setOrient(addr, bid, towards) {
+    const lr = this.rt.locos[addr];
+    if (!lr) throw new Error('Nie ma takiej lokomotywy');
+    if (lr.block !== bid) throw new Error('Lokomotywa nie stoi na tym odcinku');
+    lr.orient = { block: bid, fwdTo: lr.fwd ? towards : this._other(towards), src: 'ręcznie' };
+    this.log('info', `${this._locoName(addr)}: kierunek na „${this._block(bid)?.name}” ustawiony ręcznie`);
+    // od razu sprawdź, czy obowiązuje STOP
+    if (this.rt.blocks[bid]?.stop && lr.step > 0 && !lr.stop && this._stopApplies(lr, bid)) this._scheduleStop(addr, bid, 'signal');
+    this._recheckLimit(addr);
+    this.emitState();
+  }
+
+  // STOP / ograniczenie z semafora dotyczy tylko jednego kierunku (stopDir: 'A' | 'B'), albo obu ('both')
+  _stopDirFor(bid) {
+    const sig = this.layout.accessories.find((a) => a.type === 'signal' && a.block === bid);
+    const b = this._block(bid);
+    return (sig && sig.stopDir) || (b && b.stopDir) || 'both';
+  }
+
+  _stopApplies(lr, bid) {
+    const dir = this._stopDirFor(bid);
+    if (dir === 'both') return true;
+    const tw = this._towards(lr);
+    if (!tw) {
+      this.log('warn', `${this._locoName(lr.address)}: nie znam kierunku jazdy na „${this._block(bid)?.name}” – zatrzymuję dla bezpieczeństwa (kliknij odcinek, żeby ustawić kierunek)`);
+      return true;
+    }
+    return tw === dir;
   }
 
   // ======================= fizyka =======================
@@ -576,6 +638,10 @@ class Engine extends EventEmitter {
         else if (!st.done && dirChanged) { this._clearStopTimer(addr); lr.stop = null; }
         else if (!st.done) this._planStop(addr);
       }
+      if (dirChanged && step > 0 && !lr.stop && lr.block && this.rt.blocks[lr.block]?.stop && this._stopDirFor(lr.block) !== 'both' && this._stopApplies(lr, lr.block)) {
+        this._scheduleStop(addr, lr.block, 'signal');
+      }
+      if (dirChanged) this._recheckLimit(addr);
       if (step === 0) {
         const sh = this._shuttleOf(addr);
         if (sh && src === 'manual' && !(lr.stop && lr.stop.reason === 'shuttle')) {
@@ -685,6 +751,8 @@ class Engine extends EventEmitter {
   _limitStep(lr, loco) {
     const kmh = this._limitKmh(lr.block);
     if (!kmh) return null;
+    const dir = this._stopDirFor(lr.block);
+    if (dir !== 'both' && this._towards(lr) && this._towards(lr) !== dir) return null; // ograniczenie dla drugiego kierunku
     for (let s = this.maxStep(loco); s >= 1; s--) if (this.speedCms(loco, s) * 3.132 <= kmh) return s;
     return 1;
   }
@@ -753,7 +821,7 @@ class Engine extends EventEmitter {
     this.log('info', `${block.name}: ${stop ? 'STOP' : 'wolna droga'}`);
     for (const lr of Object.values(this.rt.locos)) {
       if (stop) {
-        if (lr.block === bid && lr.step > 0 && !lr.stop) this._scheduleStop(lr.address, bid, 'signal');
+        if (lr.block === bid && lr.step > 0 && !lr.stop && this._stopApplies(lr, bid)) this._scheduleStop(lr.address, bid, 'signal');
       } else if (lr.stop && lr.stop.block === bid && lr.stop.reason === 'signal') {
         this._clearStopTimer(lr.address);
         const st = lr.stop;
@@ -967,6 +1035,7 @@ class Engine extends EventEmitter {
       }
       case 'acc': this.setAcc(c.id, c.state); return {};
       case 'aspect': this.setAspect(c.id, c.idx); return {};
+      case 'set_orient': this.setOrient(addr, c.block, c.towards === 'A' ? 'A' : 'B'); return {};
       case 'acc_raw': this.z21.setTurnout(Number(c.address), Number(c.out) ? 1 : 0); return {};
       case 'block_stop': this.setBlockStop(c.block, !!c.stop); return {};
       case 'set_loco_block': {
@@ -977,6 +1046,7 @@ class Engine extends EventEmitter {
         lr.prevBlock = lr.block;
         lr.block = c.block || null;
         lr.lastBlock = null;
+        if (!lr.orient || lr.orient.block !== c.block) lr.orient = null;
         lr.enteredAt = Date.now();
         lr.enterSrc = 'ręcznie';
         lr.pos = { cm: Number(c.pos) || 0, t: Date.now(), v: this.speedCms(this._loco(addr), lr.step) };
@@ -1037,6 +1107,7 @@ class Engine extends EventEmitter {
         ...lr,
         posCm: lr.block ? Math.round(Math.max(0, Math.min(Number(this._block(lr.block)?.length) || Infinity, this._pos(lr)))) : null,
         eff: lr.eff !== undefined ? +lr.eff.toFixed(1) : lr.step,
+        towards: this._towards(lr),
         cms: loco ? +this.speedCms(loco, lr.eff ?? lr.step).toFixed(1) : 0,
       };
     }
@@ -1047,6 +1118,7 @@ class Engine extends EventEmitter {
       t: now,
       conn: { mode: s.mode, host: s.host, online: this.z21.online, info: this.z21.info, track: this.z21.track, sys: this.z21.sys, detMsgs: this.detMsgs, lastDetAt: this.lastDetAt },
       missingSensors: this._missingSensors(),
+      blockAxis: Object.fromEntries(Object.entries(this.ends || {}).map(([k, v]) => [k, v.axis])),
       blocks: this.rt.blocks,
       locos,
       acc: this.rt.acc,

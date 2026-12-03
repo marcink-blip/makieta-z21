@@ -389,7 +389,7 @@ function updThr(el) {
   const g = el.querySelector('.gauge');
   const key = kmh + ':' + range.value;
   if (g.__k !== key) { g.innerHTML = gaugeSVG(kmh, range.value / range.max); g.__k = key; }
-  const where = lr.block ? `${blockName(lr.block)} · ok. ${lr.posCm ?? 0} cm od wjazdu`
+  const where = lr.block ? `${blockName(lr.block)} ${lr.towards ? dirArrow(lr.block, lr.towards) + ' ' : ''}· ok. ${lr.posCm ?? 0} cm od wjazdu`
     : lr.lastBlock ? `poza czujnikami (ostatnio: ${blockName(lr.lastBlock)})` : 'położenie nieznane';
   el.querySelector('.thr-sub').textContent = `adres ${addr} · ${where}`;
   for (const b of $$('[data-act=dir]', el)) b.classList.toggle('on', (b.dataset.fwd === '1') === lr.fwd);
@@ -534,6 +534,10 @@ function drawPop(fresh) {
   pop.innerHTML = `<h4>${esc(b.name)}</h4>
     <div class="muted small"><span class="dot ${rb.occupied ? 'r' : 'g'}"></span> ${rb.occupied ? 'zajęty' : 'wolny'} · ${b.length || '?'} cm${b.sensor ? '' : ' · brak przypisanego czujnika'}</div>
     ${here.length ? `<div class="small" style="margin-top:6px">Na odcinku: <b>${here.join(', ')}</b></div>` : ''}
+    ${Object.values(S.st.locos).filter((l) => l.block === b.id).map((l) => `<div class="row dirrow"><span class="small">${esc(locoName(l.address))} jedzie:</span>
+      <button class="btn sm ${l.towards === 'A' ? 'on' : ''}" data-act="set-orient" data-addr="${l.address}" data-side="A">${dirArrow(b.id, 'A')}</button>
+      <button class="btn sm ${l.towards === 'B' ? 'on' : ''}" data-act="set-orient" data-addr="${l.address}" data-side="B">${dirArrow(b.id, 'B')}</button>
+      ${l.towards ? '' : '<span class="small" style="color:var(--yellow)">kierunek nieznany</span>'}</div>`).join('')}
     <div class="sec"><button class="btn ${rb.stop ? 'green' : 'danger'} wide" data-act="pop-stop">${rb.stop ? ic('check') + 'Zwolnij – wolna droga' : ic('stop') + 'Zatrzymuj pociągi na tym odcinku'}</button></div>
     <div class="sec"><div class="small muted">Lokomotywa stoi na tym odcinku:</div><div class="row"><select id="popLoco">${opts}</select><button class="btn" data-act="pop-place">Ustaw</button></div></div>
     ${sim ? `<div class="sec"><div class="small muted">Symulacja czujnika (adres RailCom):</div><div class="row"><select id="popSimLoco"><option value="0">bez RailCom</option>${opts}</select></div><div class="row"><button class="btn" data-act="pop-sim" data-occ="1">Wjazd – zajmij</button><button class="btn" data-act="pop-sim" data-occ="0">Zwolnij</button></div></div>` : ''}`;
@@ -655,6 +659,7 @@ const DASH_ACT = {
     const t = tileAt(Number(el.dataset.x), Number(el.dataset.y));
     if (t) setSlipRoute(t, Number(el.dataset.r));
   },
+  'set-orient': (el) => cmd({ cmd: 'set_orient', addr: Number(el.dataset.addr), block: S.pop.block, towards: el.dataset.side }),
   pz: (el) => {
     const z = el.dataset.z;
     if (z === 'fit') { S.view = null; livePanel(); } else zoomAt(z === 'in' ? 1.3 : 1 / 1.3);

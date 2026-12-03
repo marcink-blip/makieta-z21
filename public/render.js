@@ -200,7 +200,9 @@ const Render = (() => {
       const chips = here.map((l) => {
         const loco = layout.locos.find((q) => q.address === l.address);
         const name = loco ? loco.name : 'Lok ' + l.address;
-        const txt = l.step ? `${name}  ${Math.round(l.cms * 3.132)} km/h` : name;
+        const v = (st.blockAxis && st.blockAxis[b.id]) === 'v';
+        const arrow = l.towards === 'A' ? (v ? ' ▲' : ' ◀') : l.towards === 'B' ? (v ? ' ▼' : ' ▶') : '';
+        const txt = (l.step ? `${name}  ${Math.round(l.cms * 3.132)} km/h` : name) + arrow;
         return { l, txt, w: txt.length * cfs * 0.58 + C * 1.0 };
       });
       const gap = C * 0.15;

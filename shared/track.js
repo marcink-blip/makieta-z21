@@ -106,6 +106,47 @@
     return out;
   }
 
+  // Końce odcinka: miejsca, w których tor wychodzi poza odcinek.
+  // Strona 'A' = lewa (albo górna dla odcinków pionowych), 'B' = prawa (dolna).
+  function blockEnds(tiles, bid, idx) {
+    idx = idx || indexTiles(tiles);
+    const own = tiles.filter((t) => t.block === bid);
+    if (!own.length) return { axis: 'h', ends: [] };
+    const xs = own.map((t) => t.x);
+    const ys = own.map((t) => t.y);
+    const axis = Math.max(...xs) - Math.min(...xs) >= Math.max(...ys) - Math.min(...ys) ? 'h' : 'v';
+    const cx = xs.reduce((a, b) => a + b, 0) / xs.length;
+    const cy = ys.reduce((a, b) => a + b, 0) / ys.length;
+    const ends = [];
+    for (const t of own) {
+      for (const d of tileEnds(t)) {
+        const n = neighbor(t, d, idx);
+        if (n && n.tile.block === bid) continue;
+        const px = t.x + DX[d] * 0.5;
+        const py = t.y + DY[d] * 0.5;
+        const side = axis === 'h' ? (px < cx ? 'A' : 'B') : (py < cy ? 'A' : 'B');
+        ends.push({ x: t.x, y: t.y, d, side, n });
+      }
+    }
+    return { axis, ends };
+  }
+
+  // Czy z danego końca odcinka (idąc po torach bez odcinka) dojedzie się do odcinka `target`?
+  function endReaches(end, target, idx) {
+    if (!end.n) return false;
+    const seen = new Set();
+    const stack = [end.n];
+    while (stack.length) {
+      const { tile, dir } = stack.pop();
+      const sk = key(tile.x, tile.y) + ':' + dir;
+      if (seen.has(sk)) continue;
+      seen.add(sk);
+      if (tile.block) { if (tile.block === target) return true; continue; }
+      for (const f of exitsFrom(tile, dir)) { const n = neighbor(tile, f, idx); if (n) stack.push(n); }
+    }
+    return false;
+  }
+
   // Niepołączone końce toru (do podświetlenia w edytorze).
   function openEnds(tiles) {
     const idx = indexTiles(tiles);
@@ -138,5 +179,5 @@
     return tile.swap ? [b, a] : [a, b];
   }
 
-  return { DX, DY, TYPES, key, activeRoutes, dslipStates, DSLIP2, DSLIP2_INV, tileRoutes, tileEnds, indexTiles, neighbor, exitsFrom, blockGraph, openEnds };
+  return { DX, DY, TYPES, key, activeRoutes, dslipStates, blockEnds, endReaches, DSLIP2, DSLIP2_INV, tileRoutes, tileEnds, indexTiles, neighbor, exitsFrom, blockGraph, openEnds };
 });
