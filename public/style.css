@@ -544,7 +544,7 @@ kbd { display: inline-block; min-width: 20px; text-align: center; background: va
 .tracksvg .sighead.warn .lr, .tracksvg .sighead.warn .lg { fill: var(--yellow); filter: url(#glow); }
 
 .asplist { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; container-type: inline-size; }
-.asprow { display: grid; grid-template-columns: minmax(140px, 1fr) 68px 116px 186px 62px 90px auto 34px; gap: 8px; align-items: center; padding: 4px 6px; border-radius: 10px; }
+.asprow { display: grid; grid-template-columns: minmax(140px, 1fr) 68px 116px 186px 62px 90px 92px 34px; gap: 8px; align-items: center; padding: 4px 6px; border-radius: 10px; }
 .asprow.cur { background: rgba(31, 111, 235, .12); }
 .asprow.head { padding-top: 0; padding-bottom: 0; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text2); }
 .asprow .ac { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin: 0; }
@@ -562,3 +562,4 @@ kbd { display: inline-block; min-width: 20px; text-align: center; background: va
   .asprow .test .btn { width: 100%; justify-content: center; height: 38px; }
 }
 .mlist .nm { min-width: 0; } .mlist .nm small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asprow.head span { text-align: left; padding-left: 2px; } .asprow .test .btn { width: 100%; justify-content: center; }
