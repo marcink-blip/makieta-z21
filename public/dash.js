@@ -371,6 +371,9 @@ function statusOf(lr) {
     if (sh.rt.departAt) return { cls: 'ok', text: `${sh.cfg.name}: odjazd za ${Math.max(0, Math.ceil((sh.rt.departAt - nowSrv()) / 1000))} s` };
     return { cls: 'ok', text: `${sh.cfg.name}: w drodze` };
   }
+  if (st && st.reason === 'block') {
+    return { cls: 'warn', text: st.done ? `Czeka – „${blockName(st.waitFor)}” zajęty` : `Zatrzymanie: „${blockName(st.waitFor)}” zajęty` };
+  }
   if (lr.limit) return { cls: 'warn', text: `Ograniczenie prędkości: ${lr.limit.kmh} km/h` };
   if (st && st.done && st.reason === 'signal') return { cls: 'warn', text: `Stoi przed sygnałem („${blockName(st.block)}”) – ruszy po zwolnieniu` };
   return { cls: '', text: '' };

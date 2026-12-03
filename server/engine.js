@@ -570,6 +570,44 @@ class Engine extends EventEmitter {
     return v > 0 ? this.maxStep(loco) / (v * 0.896) : Infinity;
   }
 
+  // ---------- blokada odcinków ----------
+  // Następny odcinek przed pociągiem (wg kierunku jazdy i zwrotnic) – null, gdy nie wiadomo.
+  _nextBlockFor(lr) {
+    const tw = this._towards(lr);
+    if (!lr.block || !tw) return null;
+    const accState = (t) => [this.rt.acc[t.acc] || 0, t.acc2 ? this.rt.acc[t.acc2] || 0 : 0];
+    return Track.nextBlock(this.layout.tiles, this.tileIdx, lr.block, tw, accState);
+  }
+
+  // Czy odcinek jest zajęty przez kogoś innego niż ta lokomotywa
+  _occupiedByOther(bid, lr) {
+    const rb = this.rt.blocks[bid];
+    if (!rb || !rb.occupied) return false;
+    const here = Object.values(this.rt.locos).filter((l) => l.block === bid);
+    return !(here.length === 1 && here[0] === lr);
+  }
+
+  _blockGuard(lr, loco) {
+    if (this.layout.settings.blockProtection === false) return;
+    const next = lr.step > 0 || (lr.stop && lr.stop.reason === 'block') ? this._nextBlockFor(lr) : null;
+    const blocked = next && this._occupiedByOther(next, lr);
+    lr.nextBlock = next || null;
+    const st = lr.stop;
+    if (blocked && lr.step > 0 && !st) {
+      this._scheduleStop(lr.address, lr.block, 'block');
+      lr.stop.waitFor = next;
+      this.log('warn', `${loco.name}: „${this._block(next)?.name}” zajęty – zatrzymanie przed końcem „${this._block(lr.block)?.name}”`);
+    } else if (st && st.reason === 'block' && !blocked) {
+      // droga wolna (odcinek zwolniony albo przestawiona zwrotnica)
+      this._clearStopTimer(lr.address);
+      lr.stop = null;
+      if (st.done && st.resumeStep > 0) {
+        this.log('info', `${loco.name}: droga wolna – odjazd`);
+        this._applySpeed(lr.address, st.resumeStep, st.resumeFwd, 'auto');
+      }
+    }
+  }
+
   _kinTick() {
     const now = Date.now();
     for (const lr of Object.values(this.rt.locos)) {
@@ -581,6 +619,7 @@ class Engine extends EventEmitter {
       if (lr.eff < lr.step) lr.eff = Math.min(lr.step, lr.eff + this._rampRate(loco, loco.cv3) * dt);
       else if (lr.eff > lr.step) lr.eff = Math.max(lr.step, lr.eff - this._rampRate(loco, loco.cv4) * dt);
       if (lr.block && lr.pos && lr.eff > 0) lr.pos.cm += this.speedCms(loco, lr.eff) * dt;
+      this._blockGuard(lr, loco);
       // ciągłe sprawdzanie, czy już czas hamować
       const st = lr.stop;
       if (st && !st.done && lr.block === st.block && lr.step > 0) {
