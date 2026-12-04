@@ -563,3 +563,15 @@ kbd { display: inline-block; min-width: 20px; text-align: center; background: va
 }
 .mlist .nm { min-width: 0; } .mlist .nm small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asprow.head span { text-align: left; padding-left: 2px; } .asprow .test .btn { width: 100%; justify-content: center; }
+
+.tstops { display: flex; flex-direction: column; gap: 10px; }
+.tstop { border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.tstop.cur { border-color: var(--green); box-shadow: 0 0 0 1px var(--green) inset; }
+.tstop-h { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; width: 100%; }
+.tstop-h .f { margin: 0; }
+.tnum { width: 28px; height: 28px; border-radius: 50%; background: var(--blue); color: #fff; display: grid; place-items: center; font-weight: 700; align-self: center; flex: none; }
+.tact { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding-left: 38px; }
+.tact select { width: auto; }
+@media (max-width: 700px) { .tact { padding-left: 0; } }
+.tracksvg .trainpath { fill: none; stroke: #b48cff; stroke-width: calc(var(--tw) * 1.25); stroke-linecap: round; opacity: .85; }
+.legend i.l-train { background: #b48cff; }

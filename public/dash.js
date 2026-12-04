@@ -92,7 +92,7 @@ function renderPanel() {
     <section class="card plan-card">
       <div class="ch">
         <h2>Plan makiety</h2>
-        <div class="legend"><span><i class="l-run"></i>jazda</span><span><i class="l-occ"></i>zajęty</span><span><i class="l-side"></i>rozjazd w bok</span><span><i class="l-free"></i>wolny</span></div>
+        <div class="legend"><span><i class="l-run"></i>jazda</span><span><i class="l-occ"></i>zajęty</span><span><i class="l-side"></i>rozjazd w bok</span><span><i class="l-free"></i>wolny</span><span><i class="l-train"></i>droga pociągu</span></div>
         <div class="tools">
           <button class="iconbtn" data-act="pz" data-z="out" title="Pomniejsz">${ic('minus')}</button>
           <button class="iconbtn" data-act="pz" data-z="in" title="Powiększ">${ic('plus')}</button>
@@ -142,7 +142,7 @@ function livePanel() {
   const host = $('#panelSvg');
   if (!host || !S.st) return;
   const active = Object.entries(S.st.routes || {}).map(([id, a]) => a.path || (L().routes || []).find((r) => r.id === id)?.path).filter(Boolean);
-  host.innerHTML = Render.svg(L(), S.st, { mode: 'panel', C: 40, vb: planVB(), routes: active, preview: S.routePick?.path, pickFrom: S.routePick?.from });
+  host.innerHTML = Render.svg(L(), S.st, { mode: 'panel', C: 40, vb: planVB(), routes: active, trainPaths: Object.values(S.st?.trains || {}).map((r) => r.running && r.path).filter(Boolean), preview: S.routePick?.path, pickFrom: S.routePick?.from });
   drawRouteBar();
   for (const w of D().wins) fillWin(w, false);
   if (S.pop) drawPop();

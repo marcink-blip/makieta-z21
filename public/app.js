@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.8.6'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.9.0'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -1207,6 +1207,71 @@ function routesCard() {
     list.length ? `<section class="card"><div class="tscroll"><table class="t"><thead><tr><th>Nazwa</th><th>Semafor</th><th>Obraz</th><th>Zwrotnice</th><th>Zwolnij po dojeździe</th><th>Szukaj objazdu</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>` : '<div class="card empty small">Brak tras.</div>');
 }
 
+// ============================================================
+//  POCIĄGI – kursy między przystankami, trasa wybierana automatycznie
+// ============================================================
+function trainsCard() {
+  const list = L().trains || [];
+  const st = S.st?.trains || {};
+  if (!list.find((x) => x.id === S.selTrain)) S.selTrain = list[0]?.id;
+  const bname = (id) => blockById(id)?.name || '?';
+  const side = masterList(list, S.selTrain, 'train-pick', (tr) => {
+    const r = st[tr.id] || {};
+    const route = (tr.stops || []).filter((x) => x.block).map((x) => bname(x.block)).join(' → ');
+    return { on: r.running, err: r.error, sub: r.running ? r.text || '' : `${locoName(tr.loco)} · ${route || 'brak przystanków'}` };
+  });
+  const blocks = L().blocks.map((b) => [b.id, b.name]);
+  const opt = (arr, sel, empty) => (empty ? `<option value="">${empty}</option>` : '') + arr.map(([k, n]) => `<option value="${k}" ${String(k) === String(sel ?? '') ? 'selected' : ''}>${esc(n)}</option>`).join('');
+  const cards = list.filter((tr) => tr.id === S.selTrain).map((tr) => {
+    const p = 'trains#' + tr.id;
+    const r = st[tr.id] || {};
+    const loco = L().locos.find((l) => l.address === Number(tr.loco));
+    const fns = Array.from({ length: 29 }, (_, n) => [n, `F${n}${loco?.fnNames?.[n] ? ' – ' + loco.fnNames[n] : ''}`]);
+    const stops = (tr.stops || []).map((x, i) => {
+      const acts = (x.actions || []).map((a, j) => `<div class="tact">
+          <select data-path="${p}.stops.${i}.actions.${j}.when">${opt([['arrive', 'po przyjeździe'], ['depart', 'przed odjazdem']], a.when || 'arrive')}</select>
+          <select data-path="${p}.stops.${i}.actions.${j}.fn" data-type="int">${opt(fns, a.fn ?? 2)}</select>
+          <select data-path="${p}.stops.${i}.actions.${j}.mode" data-re>${opt([['pulse', 'na chwilę'], ['on', 'włącz'], ['off', 'wyłącz']], a.mode || 'pulse')}</select>
+          ${(a.mode || 'pulse') === 'pulse' ? `<input type="number" min="0.5" step="0.5" value="${a.sec ?? 1.5}" data-path="${p}.stops.${i}.actions.${j}.sec" data-type="num" style="width:70px"><span class="muted small">s</span>` : ''}
+          <button class="wb" data-act="tact-del" data-id="${tr.id}" data-i="${i}" data-j="${j}" title="Usuń akcję">${ic('x')}</button></div>`).join('');
+      const cur = r.running && r.stop === i;
+      return `<div class="tstop ${cur ? 'cur' : ''}">
+        <div class="tstop-h">
+          <span class="tnum">${i + 1}</span>
+          <label class="f">Przystanek<select data-path="${p}.stops.${i}.block" data-re>${opt(blocks, x.block, '— wybierz odcinek —')}</select></label>
+          <label class="f">albo, gdy zajęty<select data-path="${p}.stops.${i}.alt" data-re>${opt(blocks.filter(([k]) => k !== x.block), x.alt, '—')}</select></label>
+          <label class="f">Postój [s]<input type="number" min="0" step="5" value="${x.dwell ?? 30}" data-path="${p}.stops.${i}.dwell" data-type="num" style="width:84px"></label>
+          <div class="stepbtns" style="align-self:end"><button class="wb" data-act="tstop-move" data-id="${tr.id}" data-i="${i}" data-d="-1">${ic('chevup')}</button><button class="wb" data-act="tstop-move" data-id="${tr.id}" data-i="${i}" data-d="1">${ic('chevdown')}</button><button class="wb" data-act="tstop-del" data-id="${tr.id}" data-i="${i}">${ic('x')}</button></div>
+        </div>
+        ${acts}
+        <button class="btn sm" data-act="tact-add" data-id="${tr.id}" data-i="${i}">${ic('plus')}Akcja na przystanku (np. syrena, światła)</button>
+      </div>`;
+    }).join('');
+    const where = S.st?.locos?.[tr.loco]?.block;
+    return `<section class="card">
+      <div class="card-h"><h2>${ic('train')}${esc(tr.name)} ${r.running ? '<span class="pill on">● jedzie</span>' : ''}</h2>
+        <div class="row">${r.running ? `<button class="btn" data-act="train-stop" data-id="${tr.id}">${ic('pause')}Zatrzymaj</button>` : `<button class="btn ok" data-act="train-start" data-id="${tr.id}">${ic('play')}Start</button>`}
+        <button class="btn sm danger" data-act="train-del" data-id="${tr.id}">${ic('trash')}</button></div></div>
+      ${r.running || r.error ? `<div class="note small ${r.error ? 'warn' : ''}" style="margin-bottom:12px">${r.error ? 'Błąd: ' + esc(r.error) : `${esc(r.text || '')}${r.until ? ` – jeszcze ${Math.max(0, Math.ceil((r.until - nowSrv()) / 1000))} s` : ''}${tr.rounds ? ` · okrążenie ${Math.min((r.round || 0) + 1, tr.rounds)}/${tr.rounds}` : r.round ? ` · okrążeń: ${r.round}` : ''}`}</div>` : ''}
+      <div class="row">
+        <label class="f">Nazwa<input type="text" value="${esc(tr.name)}" data-path="${p}.name" data-re></label>
+        <label class="f">Lokomotywa<select data-path="${p}.loco" data-type="int" data-re>${opt(L().locos.map((l) => [l.address, `${l.name} (adr. ${l.address})`]), tr.loco)}</select></label>
+        <label class="f">Prędkość [km/h]<input type="number" min="5" max="200" step="5" value="${tr.kmh ?? 40}" data-path="${p}.kmh" data-type="num" style="width:90px"></label>
+        <label class="f">Ile okrążeń<input type="number" min="0" step="1" value="${tr.rounds ?? 0}" data-path="${p}.rounds" data-type="int" style="width:90px" title="0 = jeździ bez końca"></label>
+        <label class="chk small" style="margin-bottom:8px" title="Zaznacz, gdy pociąg nie może jechać tyłem (np. pchane wagony bez sterownicy)"><input type="checkbox" ${tr.noReverse ? 'checked' : ''} data-path="${p}.noReverse"> tylko do przodu</label>
+        <span class="muted small" style="align-self:center">${Number(tr.rounds) ? '' : '0 = bez końca · '}teraz stoi: <b>${where ? esc(bname(where)) : 'nieznane'}</b></span>
+      </div>
+      <h3 style="margin:16px 0 8px">Przystanki <span class="muted small">– jeździ po kolei, po ostatnim wraca do pierwszego</span></h3>
+      <div class="tstops">${stops || '<div class="muted small">Brak przystanków.</div>'}</div>
+      <button class="btn" data-act="tstop-add" data-id="${tr.id}" style="margin-top:8px">${ic('plus')}Dodaj przystanek</button>
+    </section>`;
+  }).join('');
+  return autoSection('Pociągi', 'Wybierz lokomotywę i przystanki – program sam znajdzie najkrótszą wolną drogę, przestawi zwrotnice i semafory, zatrzyma pociąg na przystanku i pojedzie dalej. Kilka pociągów może jeździć naraz: każdy rezerwuje swoją drogę, inne czekają albo jadą objazdem.',
+    `<button class="btn pri" data-act="train-add">${ic('plus')}Nowy pociąg</button>`,
+    list.length ? `<div class="md">${side}<div>${cards}</div></div>` : `<div class="card empty small">Brak pociągów. Kliknij „Nowy pociąg”, wybierz lokomotywę i dodaj przystanki, np. Stacja tor 1 → Szlak górny.</div>`)
+    + `<p class="hint">Warunki: lokomotywa stoi na odcinku z czujnikiem i program zna jej kierunek (na pulpicie kliknij odcinek z lokomotywą → kierunek). Przystanki muszą być odcinkami z czujnikiem i mieć wpisaną długość – pociąg zatrzymuje się przed ich końcem.</p>`;
+}
+
 // Lista po lewej (master) – wybór elementu do edycji po prawej
 function masterList(list, sel, act, info) {
   return `<aside class="card mlist"><div class="list">${list.map((x) => {
@@ -1220,6 +1285,7 @@ function autoSection(title, desc, actions, body) {
 }
 
 const AUTO_TABS = [
+  ['trains', 'Pociągi', 'train'],
   ['sched', 'Harmonogram', 'auto'],
   ['scen', 'Scenariusze', 'list'],
   ['routes', 'Trasy', 'route'],
@@ -1230,8 +1296,9 @@ const AUTO_TABS = [
 function renderAuto() {
   const s = L().settings;
   if (!S.autoTab) S.autoTab = lsGet('autoTab') || 'sched';
-  const count = { sched: (L().schedules || []).length, scen: (L().scenarios || []).length, routes: (L().routes || []).length, shuttle: L().automations.length };
+  const count = { trains: (L().trains || []).length, sched: (L().schedules || []).length, scen: (L().scenarios || []).length, routes: (L().routes || []).length, shuttle: L().automations.length };
   const running = {
+    trains: Object.values(S.st?.trains || {}).some((r) => r.running),
     sched: Object.values(S.st?.sched || {}).some((r) => r.running),
     scen: Object.values(S.st?.scen || {}).some((r) => r.running),
     routes: Object.keys(S.st?.routes || {}).length > 0,
@@ -1261,7 +1328,8 @@ function renderAuto() {
     </section>`;
   }).join('');
   let content = '';
-  if (S.autoTab === 'sched') content = schedulesCard();
+  if (S.autoTab === 'trains') content = trainsCard();
+  else if (S.autoTab === 'sched') content = schedulesCard();
   else if (S.autoTab === 'scen') content = scenariosCard();
   else if (S.autoTab === 'routes') content = routesCard();
   else if (S.autoTab === 'shuttle') {
@@ -1581,6 +1649,35 @@ const ACT = {
     [sc.items[i], sc.items[j]] = [sc.items[j], sc.items[i]];
     changed(true);
   },
+  'train-pick': (el) => { S.selTrain = el.dataset.id; render(); },
+  'train-add': () => {
+    L().trains = L().trains || [];
+    const b = L().blocks;
+    S.selTrain = uid('t');
+    L().trains.push({ id: S.selTrain, name: `Pociąg ${L().trains.length + 1}`, loco: L().locos[0]?.address, kmh: 40, rounds: 0,
+      stops: [{ block: b[0]?.id || '', dwell: 30, actions: [] }, { block: b[1]?.id || '', dwell: 30, actions: [{ when: 'arrive', fn: 2, mode: 'pulse', sec: 1.5 }] }] });
+    changed(true);
+  },
+  'train-del': (el) => {
+    if (!confirm('Usunąć pociąg?')) return;
+    if (S.st?.trains?.[el.dataset.id]?.running) cmd({ cmd: 'train_stop', id: el.dataset.id });
+    L().trains = L().trains.filter((x) => x.id !== el.dataset.id);
+    changed(true);
+  },
+  'train-start': async (el) => { await saveNow(); cmd({ cmd: 'train_start', id: el.dataset.id }); },
+  'train-stop': (el) => cmd({ cmd: 'train_stop', id: el.dataset.id }),
+  'tstop-add': (el) => { const t = L().trains.find((x) => x.id === el.dataset.id); t.stops = t.stops || []; t.stops.push({ block: '', dwell: 30, actions: [] }); changed(true); },
+  'tstop-del': (el) => { const t = L().trains.find((x) => x.id === el.dataset.id); t.stops.splice(Number(el.dataset.i), 1); changed(true); },
+  'tstop-move': (el) => {
+    const t = L().trains.find((x) => x.id === el.dataset.id);
+    const i = Number(el.dataset.i);
+    const j = i + Number(el.dataset.d);
+    if (j < 0 || j >= t.stops.length) return;
+    [t.stops[i], t.stops[j]] = [t.stops[j], t.stops[i]];
+    changed(true);
+  },
+  'tact-add': (el) => { const t = L().trains.find((x) => x.id === el.dataset.id); const s = t.stops[Number(el.dataset.i)]; s.actions = s.actions || []; s.actions.push({ when: 'arrive', fn: 2, mode: 'pulse', sec: 1.5 }); changed(true); },
+  'tact-del': (el) => { const t = L().trains.find((x) => x.id === el.dataset.id); t.stops[Number(el.dataset.i)].actions.splice(Number(el.dataset.j), 1); changed(true); },
   'scen-add': () => {
     L().scenarios = L().scenarios || [];
     const b = L().blocks;

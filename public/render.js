@@ -168,6 +168,7 @@ const Render = (() => {
         if (r && r.length === 2) s += `<path d="${routeD(p.x * C + C / 2, p.y * C + C / 2, C / 2, r)}" class="${cls}"/>`;
       }
     };
+    for (const path of o.trainPaths || []) drawPath(path, 'trainpath');
     for (const path of o.routes || []) drawPath(path, 'routeon');
     if (o.preview) drawPath(o.preview, 'routeprev');
     if (o.pickFrom) s += `<circle cx="${o.pickFrom.x * C + C / 2}" cy="${o.pickFrom.y * C + C / 2}" r="${C * 0.22}" class="pickdot"/>`;
