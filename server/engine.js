@@ -896,7 +896,6 @@ class Engine extends EventEmitter {
     };
     let best = null;
     for (const target of targets) {
-      if (target === from) continue;
       if (this._occupiedByOther(target, lr)) { blockedBy.add(`„${this._block(target)?.name}” zajęty`); continue; }
       const towner = this._blockKeys(target).map((k) => this._resvOwner(k)).find((o) => o && o !== trainId);
       if (towner) { blockedBy.add(`pociąg „${this._train(towner)?.name || '?'}”`); continue; }
@@ -906,6 +905,7 @@ class Engine extends EventEmitter {
         if (reverse && noReverse) continue;
         for (const te of this.ends[target]?.ends || []) {
           if (!te.n) continue;
+          if (target === from && te.x === se.x && te.y === se.y && te.d === se.d) continue; // pętla: wyjazd i powrót innym końcem
           const path = Track.findPath(this.layout.tiles, this.tileIdx, { x: se.x, y: se.y }, { x: te.x, y: te.y }, avoid, { startEnd: se.d, endEnd: te.d });
           if (!path) continue;
           const cost = path.length + (reverse ? 15 : 0);
@@ -942,7 +942,7 @@ class Engine extends EventEmitter {
     // pierwszy cel: przystanek, na którym stoi → następny; inaczej pierwszy przystanek („dojazd”)
     const at = stops.findIndex((x) => x.block === lr.block || x.alt === lr.block);
     let i = at >= 0 ? (at + 1) % stops.length : 0;
-    if (at >= 0 && stops.length === 1) { run.text = 'już na przystanku'; run.running = false; this._trainCleanup(id, run, false); this.emitState(); return; }
+    if (at >= 0 && stops.length === 1) i = 0; // jeden przystanek: objazd pętli i powrót na ten sam odcinek
 
     while (alive()) {
       const st = stops[i];
@@ -1000,14 +1000,16 @@ class Engine extends EventEmitter {
       this.log('info', `Pociąg „${tr.name}”: ${bn(fromBlock)} → ${bn(plan.target)}${plan.reverse ? ' (zmiana kierunku)' : ''}${diverging ? ', przez rozjazd w bok' : ''}`);
       this._applySpeed(addr, this._stepForKmh(loco, kmh), fwd, 'auto');
       let wrong = null;
+      let left = plan.target !== fromBlock;
       await waitUntil(() => {
+        if (lr.block !== fromBlock) left = true;
         if (lr.block && !pathBlocks.has(lr.block) && lr.block !== fromBlock) { wrong = lr.block; return true; }
         // po wyjeździe z odcinka startowego zwolnij go dla innych
         if (lr.block !== fromBlock && this._resvOwner(this._blockKeys(fromBlock)[0]) === id && !this.rt.blocks[fromBlock]?.occupied) {
           const keep = new Set([...pathKeys, ...this._blockKeys(plan.target)]);
           for (const k of this._blockKeys(fromBlock)) if (!keep.has(k)) delete this.rt.resv[k];
         }
-        return lr.block === plan.target && lr.step === 0 && (lr.eff || 0) === 0;
+        return left && lr.block === plan.target && lr.step === 0 && (lr.eff || 0) === 0;
       }, `Jedzie: ${bn(fromBlock)} → ${bn(plan.target)}`);
       if (!alive()) return;
       if (wrong) {
