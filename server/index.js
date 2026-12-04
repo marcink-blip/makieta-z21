@@ -10,7 +10,7 @@ const store = require('./store');
 const { Engine } = require('./engine');
 
 const PORT = Number(process.env.PORT) || 8080;
-const VERSION = '0.9.2'; // musi się zgadzać z APP_VERSION w public/app.js
+const VERSION = '0.9.3'; // musi się zgadzać z APP_VERSION w public/app.js
 const ROOT = path.join(__dirname, '..');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon' };
 

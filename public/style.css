@@ -575,3 +575,12 @@ kbd { display: inline-block; min-width: 20px; text-align: center; background: va
 @media (max-width: 700px) { .tact { padding-left: 0; } }
 .tracksvg .trainpath { fill: none; stroke: #b48cff; stroke-width: calc(var(--tw) * 1.25); stroke-linecap: round; opacity: .85; }
 .legend i.l-train { background: #b48cff; }
+
+.help h3 { margin: 0 0 8px; }
+.help p, .help li, .help dd { color: var(--text2); line-height: 1.55; }
+.help ol, .help ul { margin: 6px 0 12px; padding-left: 22px; }
+.help li { margin: 4px 0; }
+.help dl { margin: 0; display: grid; gap: 4px; }
+.help dt { font-weight: 700; margin-top: 10px; }
+.help dd { margin: 0; }
+.help b, .help i { color: var(--text); }

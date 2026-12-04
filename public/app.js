@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.9.2'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.9.3'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -1044,6 +1044,7 @@ function schedulesCard() {
   const st = S.st?.sched || {};
   const on = S.st ? S.st.scheduleOn !== false : L().settings.scheduleOn !== false;
   const scenOpts = (sel) => (L().scenarios || []).map((x) => `<option value="${x.id}" ${x.id === sel ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  const trainOpts = (sel) => (L().trains || []).map((x) => `<option value="${x.id}" ${x.id === sel ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
   if (!list.find((x) => x.id === S.selSched)) S.selSched = list[0]?.id;
   const side = masterList(list, S.selSched, 'sched-pick', (sc) => {
     const r = st[sc.id] || {};
@@ -1055,7 +1056,12 @@ function schedulesCard() {
     const t = sc.trigger || { type: 'manual' };
     const items = (sc.items || []).map((it, i) => `<tr class="${r.running && r.item === i ? 'curstep' : ''}">
       <td class="muted">${i + 1}</td>
-      <td><select data-path="${p}.items.${i}.scen">${scenOpts(it.scen) || '<option>— brak scenariuszy —</option>'}</select></td>
+      <td><div class="stepargs"><select data-path="${p}.items.${i}.kind" data-re style="width:auto">${[['', 'Scenariusz'], ['train', 'Pociąg']].map(([k, n]) => `<option value="${k}" ${(it.kind || '') === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+        ${it.kind === 'train'
+          ? `<select data-path="${p}.items.${i}.train">${trainOpts(it.train) || '<option value="">— brak pociągów —</option>'}</select>
+             <select data-path="${p}.items.${i}.until" data-re>${[['', 'do końca okrążeń'], ['minutes', 'przez czas'], ['none', 'tylko uruchom']].map(([k, n]) => `<option value="${k}" ${(it.until || '') === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+             ${it.until === 'minutes' ? `<input type="number" min="0.5" step="0.5" value="${it.minutes ?? 5}" data-path="${p}.items.${i}.minutes" data-type="num" style="width:72px"> min` : ''}`
+          : `<select data-path="${p}.items.${i}.scen">${scenOpts(it.scen) || '<option value="">— brak scenariuszy —</option>'}</select>`}</div></td>
       <td><div class="stepargs">potem przerwa <input type="number" min="0" step="5" value="${it.pauseSec ?? 0}" data-path="${p}.items.${i}.pauseSec" data-type="num" style="width:76px"> s</div></td>
       <td class="nowrap stepbtns"><button class="wb" data-act="sit-move" data-sc="${sc.id}" data-i="${i}" data-d="-1">${ic('chevup')}</button><button class="wb" data-act="sit-move" data-sc="${sc.id}" data-i="${i}" data-d="1">${ic('chevdown')}</button><button class="wb" data-act="sit-del" data-sc="${sc.id}" data-i="${i}">${ic('x')}</button></td></tr>`).join('');
     return `<section class="card">
@@ -1074,13 +1080,13 @@ function schedulesCard() {
         ${t.type !== 'manual' ? `<label class="chk" style="margin-bottom:8px"><input type="checkbox" ${sc.enabled ? 'checked' : ''} data-path="${p}.enabled" data-re> aktywny</label>` : ''}
         <label class="chk" style="margin-bottom:8px"><input type="checkbox" ${sc.repeat ? 'checked' : ''} data-path="${p}.repeat"> powtarzaj listę w kółko</label>
       </div>
-      <div class="tscroll" style="margin-top:12px"><table class="t steps"><thead><tr><th>#</th><th>Scenariusz</th><th>Po zakończeniu</th><th></th></tr></thead><tbody>${items || '<tr><td colspan="4" class="muted small">Brak pozycji</td></tr>'}</tbody></table></div>
-      <div class="row"><button class="btn sm" data-act="sit-add" data-sc="${sc.id}">${ic('plus')}Dodaj scenariusz</button></div>
+      <div class="tscroll" style="margin-top:12px"><table class="t steps"><thead><tr><th>#</th><th>Co uruchomić</th><th>Po zakończeniu</th><th></th></tr></thead><tbody>${items || '<tr><td colspan="4" class="muted small">Brak pozycji</td></tr>'}</tbody></table></div>
+      <div class="row"><button class="btn sm" data-act="sit-add" data-sc="${sc.id}">${ic('plus')}Dodaj scenariusz</button><button class="btn sm" data-act="sit-add-train" data-sc="${sc.id}">${ic('plus')}Dodaj pociąg</button></div>
     </section>`;
   }).join('');
-  return autoSection('Harmonogram', 'Scenariusze uruchamiane po kolei – ręcznie, o godzinie albo co kilka minut. Czerwony STOP wstrzymuje harmonogram do ponownego włączenia.',
+  return autoSection('Harmonogram', 'Pociągi i scenariusze uruchamiane po kolei – ręcznie, o godzinie albo co kilka minut. Czerwony STOP wstrzymuje harmonogram do ponownego włączenia.',
     `<label class="chk"><input type="checkbox" ${on ? 'checked' : ''} data-act-change="sched-master"> harmonogram włączony</label><button class="btn pri" data-act="sched-add">${ic('plus')}Nowy harmonogram</button>`,
-    list.length ? `<div class="md">${side}<div>${cards}</div></div>` : `<div class="card empty small">Brak harmonogramów. Najpierw utwórz scenariusze, potem kliknij „Nowy harmonogram”.</div>`);
+    list.length ? `<div class="md">${side}<div>${cards}</div></div>` : `<div class="card empty small">Brak harmonogramów. Najpierw utwórz pociągi lub scenariusze, potem kliknij „Nowy harmonogram”.</div>`);
 }
 
 // ============================================================
@@ -1292,7 +1298,70 @@ const AUTO_TABS = [
   ['routes', 'Trasy', 'route'],
   ['shuttle', 'Wahadła', 'refresh'],
   ['settings', 'Ustawienia', 'sliders'],
+  ['help', 'Jak to działa', 'search'],
 ];
+
+function autoHelp() {
+  const go = (k, t) => `<button class="btn sm" data-act="auto-tab" data-k="${k}">${t}</button>`;
+  return autoSection('Jak to działa', 'Krótko o tym, co jest do czego i jak to się łączy.', '', `<div class="stack">
+    <section class="card help">
+      <h3>Zacznij od tego</h3>
+      <p>Do prawie wszystkiego wystarczą <b>Pociągi</b>. Wybierasz lokomotywę i przystanki, a program sam szuka drogi, przestawia zwrotnice i semafory, zatrzymuje pociąg i jedzie dalej. Trasy, scenariusze i wahadła są dodatkiem.</p>
+      <ol>
+        <li>W <b>Odcinkach</b> przypisz czujniki i wpisz długości odcinków.</li>
+        <li>Na <b>pulpicie</b> ustaw lokomotywę na odcinku i kliknij odcinek → <i>kierunek jazdy</i>.</li>
+        <li>W <b>Pociągach</b> dodaj pociąg i przystanki, potem <i>Start</i>.</li>
+        <li>Żeby ruszał sam: <b>Harmonogram</b> → dodaj pozycję „Pociąg”.</li>
+      </ol>
+      <div class="row">${go('trains', 'Pociągi')} ${go('sched', 'Harmonogram')}</div>
+    </section>
+    <section class="card help">
+      <h3>Co do czego służy</h3>
+      <div class="tscroll"><table class="t"><thead><tr><th>Narzędzie</th><th>Do czego</th><th>Drogę wybiera</th></tr></thead><tbody>
+        <tr><td><b>Pociągi</b></td><td>Jazda między przystankami. Kilka pociągów naraz, postoje, akcje (syrena, światła), objazdy, przejazd przez wskazany odcinek.</td><td>program</td></tr>
+        <tr><td><b>Trasy</b></td><td>Ustawienie zwrotnic i semafora jednym kliknięciem, gdy sam prowadzisz pociąg z pulpitu. Można ich też użyć w scenariuszu.</td><td>Ty (przy tworzeniu trasy)</td></tr>
+        <tr><td><b>Scenariusze</b></td><td>Dokładnie rozpisana lista kroków dla jednej lokomotywy: jedź, zatrzymaj, postój, funkcja, trasa, semafor, jazda wstecz przez X s.</td><td>Ty, w krokach</td></tr>
+        <tr><td><b>Wahadła</b></td><td>Jazda tam i z powrotem między dwoma odcinkami. Pociąg z dwoma przystankami robi to samo i lepiej.</td><td>nikt</td></tr>
+        <tr><td><b>Harmonogram</b></td><td>Uruchamia pociągi i scenariusze po kolei: ręcznie, o godzinie albo co kilka minut.</td><td>–</td></tr>
+      </tbody></table></div>
+    </section>
+    <section class="card help">
+      <h3>Jak to się łączy</h3>
+      <ul>
+        <li><b>Pociągi</b> nie potrzebują tras ani scenariuszy. Omijają drogi zajęte przez ustawioną trasę, a trasa nie ustawi się na drodze zarezerwowanej przez pociąg.</li>
+        <li><b>Scenariusz</b> może ustawić trasę (krok „Ustaw trasę”). To jedyne miejsce, gdzie trasy łączą się ze scenariuszem.</li>
+        <li><b>Harmonogram</b> uruchamia pociągi i scenariusze. Pozycje wykonuje po kolei: następna rusza, gdy poprzednia się skończy (albo od razu, jeśli wybrano „tylko uruchom”).</li>
+        <li><b>Jedna lokomotywa robi jedną rzecz naraz.</b> Jeśli jedzie jako pociąg, nie wystartuje w scenariuszu ani wahadle.</li>
+        <li><b>Wspólne dla wszystkich:</b> blokada odcinków (nie wjeżdżaj na zajęty), semafory z ograniczeniem prędkości (np. Hp2) i czerwony <b>STOP</b>, który zatrzymuje wszystko i wstrzymuje harmonogram.</li>
+      </ul>
+    </section>
+    <section class="card help">
+      <h3>Przykłady</h3>
+      <dl>
+        <dt>Dwa pociągi jeżdżą na zmianę po stacji</dt>
+        <dd>Pociąg 1: Stacja tor 1 → Szlak górny. Pociąg 2: Stacja tor 2 → Łuk prawy. Uruchom oba (albo w harmonogramie dwie pozycje „Pociąg” z opcją „tylko uruchom”). Pilnują się same.</dd>
+        <dt>Lokomotywa jeździ w kółko i przy peronie trąbi</dt>
+        <dd>Pociąg z jednym przystankiem „Peron”, postój 30 s, akcja „po przyjeździe: syrena”, okrążeń: 0 (bez końca).</dd>
+        <dt>Pociąg ma zajechać na boczny tor i wrócić</dt>
+        <dd>Przystanki: Stacja (postój) → Boczny tor (<i>przejazd przez</i>) → Stacja (postój).</dd>
+        <dt>Pociąg jeździ co 15 minut od 16:00 do 22:00</dt>
+        <dd>Harmonogram: uruchamianie „co kilka minut”, co 15, od 16:00 do 22:00, pozycja „Pociąg”, „do końca okrążeń”, aktywny.</dd>
+        <dt>Dokładnie rozpisany pokaz</dt>
+        <dd>Scenariusz: ustaw trasę → jedź 40 km/h → zatrzymaj na torze 2 → postój 30 s → syrena → jedź wstecz 4 s.</dd>
+      </dl>
+    </section>
+    <section class="card help">
+      <h3>Gdy coś nie rusza</h3>
+      <ul>
+        <li>Pociąg pisze <i>„Nie znam kierunku”</i> → na pulpicie kliknij odcinek z lokomotywą i ustaw kierunek.</li>
+        <li><i>„Czeka na wolną drogę”</i> → coś zajmuje odcinek lub drogę (tekst podaje co). Na torze bez mijanki dwa pociągi naprzeciw siebie będą czekać na siebie bez końca.</li>
+        <li><i>„brak połączenia torów”</i> → między odcinkami nie ma ciągłego toru na planie albo przystanek jest na ślepym torze (jazda w kółko wymaga pętli).</li>
+        <li>Pociąg staje za wcześnie lub za późno → skalibruj prędkość i hamowanie lokomotywy, sprawdź długość odcinka.</li>
+        <li>Harmonogram nie startuje → sprawdź „harmonogram włączony” i „aktywny”. Czerwony STOP wstrzymuje go do ponownego włączenia.</li>
+      </ul>
+    </section>
+  </div>`);
+}
 
 function renderAuto() {
   const s = L().settings;
@@ -1329,7 +1398,8 @@ function renderAuto() {
     </section>`;
   }).join('');
   let content = '';
-  if (S.autoTab === 'trains') content = trainsCard();
+  if (S.autoTab === 'help') content = autoHelp();
+  else if (S.autoTab === 'trains') content = trainsCard();
   else if (S.autoTab === 'sched') content = schedulesCard();
   else if (S.autoTab === 'scen') content = scenariosCard();
   else if (S.autoTab === 'routes') content = routesCard();
@@ -1641,6 +1711,7 @@ const ACT = {
     changed(true);
   },
   'sit-add': (el) => { const sc = L().schedules.find((x) => x.id === el.dataset.sc); sc.items.push({ scen: (L().scenarios || [])[0]?.id || '', pauseSec: 30 }); changed(true); },
+  'sit-add-train': (el) => { const sc = L().schedules.find((x) => x.id === el.dataset.sc); sc.items.push({ kind: 'train', train: (L().trains || [])[0]?.id || '', until: '', minutes: 5, pauseSec: 30 }); changed(true); },
   'sit-del': (el) => { const sc = L().schedules.find((x) => x.id === el.dataset.sc); sc.items.splice(Number(el.dataset.i), 1); changed(true); },
   'sit-move': (el) => {
     const sc = L().schedules.find((x) => x.id === el.dataset.sc);

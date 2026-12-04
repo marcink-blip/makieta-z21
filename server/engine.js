@@ -545,6 +545,7 @@ class Engine extends EventEmitter {
     run.token = null;
     run.text = 'zatrzymany';
     if (alsoScenario && run.scen && this.rt.scen?.[run.scen]?.running) this.stopScenario(run.scen, true);
+    if (alsoScenario && run.train && this.rt.trains?.[run.train]?.running) this.stopTrain(run.train, true);
     this.log('info', `Harmonogram „${this._sched(id)?.name || id}” – zatrzymany`);
     this.emitState();
   }
@@ -557,9 +558,22 @@ class Engine extends EventEmitter {
       for (let i = 0; i < sc.items.length; i++) {
         if (!alive()) return;
         const it = sc.items[i];
-        const scn = this._scen(it.scen);
         run.item = i;
         run.until = null;
+        if (it.kind === 'train') {
+          const ok = await this._schedTrainItem(sc, it, run, alive, sleep);
+          if (!ok) return;
+          const pause = (Number(it.pauseSec) || 0) * 1000;
+          if (pause && (i < sc.items.length - 1 || sc.repeat)) {
+            run.until = Date.now() + pause;
+            run.text = `Przerwa ${it.pauseSec} s`;
+            this.emitState();
+            while (alive() && Date.now() < run.until) await sleep(300);
+            run.until = null;
+          }
+          continue;
+        }
+        const scn = this._scen(it.scen);
         if (!scn) { this.log('warn', `Harmonogram „${sc.name}”: pozycja ${i + 1} – scenariusz nie istnieje, pomijam`); continue; }
         // lokomotywa zajęta innym scenariuszem → czekaj
         let started = false;
@@ -590,6 +604,46 @@ class Engine extends EventEmitter {
       run.rounds++;
     } while (sc.repeat && alive());
     if (alive()) { run.running = false; run.text = 'zakończony'; this.log('ok', `Harmonogram „${sc.name}” – zakończony`); this.emitState(); }
+  }
+
+  // Pozycja harmonogramu typu „pociąg”: uruchom pociąg i (zależnie od ustawienia) poczekaj do końca okrążeń,
+  // przez zadany czas albo nie czekaj wcale (pociąg jedzie dalej, harmonogram idzie do następnej pozycji).
+  // Zwraca false, gdy harmonogram przerwano / wystąpił błąd.
+  async _schedTrainItem(sc, it, run, alive, sleep) {
+    const tr = this._train(it.train);
+    if (!tr) { this.log('warn', `Harmonogram „${sc.name}”: pozycja ${run.item + 1} – pociąg nie istnieje, pomijam`); return true; }
+    let started = false;
+    while (alive() && !started) {
+      try { this.startTrain(tr.id); started = true; } catch (e) {
+        if (/już jedzie/.test(e.message)) { started = true; break; } // już jedzie – traktuj jak uruchomiony
+        run.text = `Czeka: ${e.message}`;
+        this.emitState();
+        await sleep(3000);
+      }
+    }
+    if (!alive()) return false;
+    const mode = it.until || (Number(tr.rounds) > 0 ? 'finish' : 'minutes');
+    run.train = tr.id;
+    if (mode === 'none') { run.text = `Pociąg „${tr.name}” uruchomiony`; this.emitState(); return true; }
+    const tRun = () => this.rt.trains?.[tr.id];
+    if (mode === 'minutes') {
+      const end = Date.now() + Math.max(0.2, Number(it.minutes) || 5) * 60000;
+      run.until = end;
+      run.text = `Pociąg „${tr.name}” jedzie`;
+      this.emitState();
+      while (alive() && Date.now() < end && tRun()?.running) await sleep(500);
+      run.until = null;
+      if (!alive()) return false;
+      if (tRun()?.running) this.stopTrain(tr.id, true);
+    } else {
+      run.text = `Pociąg „${tr.name}” jedzie`;
+      this.emitState();
+      while (alive() && tRun()?.running) await sleep(500);
+      if (!alive()) return false;
+    }
+    const r = tRun();
+    if (r && r.error) { this.log('warn', `Harmonogram „${sc.name}”: pociąg „${tr.name}” zakończył się błędem – przerywam`); run.running = false; run.error = r.error; this.emitState(); return false; }
+    return true;
   }
 
   // ======================= scenariusze =======================
