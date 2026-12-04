@@ -934,13 +934,16 @@ class Engine extends EventEmitter {
     const stops = tr.stops.filter((x) => x.block);
     const rounds = Math.max(0, Number(tr.rounds) || 0);
     const kmh = Number(tr.kmh) || 40;
+    // okrążenie kończy się na ostatnim przystanku z postojem (przejazdy się nie liczą)
+    let endIdx = -1;
+    stops.forEach((x, k) => { if (!x.via) endIdx = k; });
 
     // położenie i kierunek lokomotywy muszą być znane
     await waitUntil(() => lr.block, `Gdzie stoi ${loco.name}? Kliknij odcinek na pulpicie i ustaw lokomotywę`);
     if (!alive()) return;
     this._reserve(id, this._blockKeys(lr.block));
     // pierwszy cel: przystanek, na którym stoi → następny; inaczej pierwszy przystanek („dojazd”)
-    const at = stops.findIndex((x) => x.block === lr.block || x.alt === lr.block);
+    const at = stops.findIndex((x) => !x.via && (x.block === lr.block || x.alt === lr.block));
     let i = at >= 0 ? (at + 1) % stops.length : 0;
     if (at >= 0 && stops.length === 1) i = 0; // jeden przystanek: objazd pętli i powrót na ten sam odcinek
 
@@ -956,8 +959,14 @@ class Engine extends EventEmitter {
       let plan = null;
       let warned = false;
       while (alive()) {
-        plan = this._planTrip(id, lr, targets, !!tr.noReverse);
+        const moving = lr.step > 0 || (lr.eff || 0) > 0; // w trakcie przejazdu przez odcinek – nie zawracamy
+        plan = this._planTrip(id, lr, targets, !!tr.noReverse || moving);
         if (plan.path) break;
+        // jedzie (przejazd przez odcinek), a dalej nie ma wolnej drogi → zatrzymaj przed końcem tego odcinka
+        if (moving && lr.block && lr.scenStop !== lr.block) {
+          lr.scenStop = lr.block;
+          if (!(lr.stop && !lr.stop.done)) this._scheduleStop(addr, lr.block, 'scenario');
+        }
         run.text = `Czeka na wolną drogę do „${targets.map(bn).join('” / „')}” (${plan.why})`;
         if (!warned) { this.log('warn', `Pociąg „${tr.name}”: ${run.text}`); warned = true; }
         this.emitState();
@@ -980,13 +989,14 @@ class Engine extends EventEmitter {
       this._routeSetting = false;
       this.emitState();
       const accMs = (Number(this.layout.settings.accPulseMs) || 200) + (Number(this.layout.settings.accGapMs) || 80);
-      await sleep(changes.length ? changes.length * accMs * 2 + 400 : 100);
+      if (!(lr.step > 0)) await sleep(changes.length ? changes.length * accMs * 2 + 400 : 100);
       if (!alive()) return;
       // stare zatrzymanie (np. przed semaforem) kasujemy przed zmianą semaforów – inaczej semafor wznowiłby jazdę w starym kierunku
       if (lr.stop && (lr.stop.done || lr.stop.reason === 'scenario')) { this._clearStopTimer(addr); lr.stop = null; }
       // 4) semafory na drodze (i semafor odcinka startowego) na jazdę
-      const sigs = this.layout.accessories.filter((a) => a.type === 'signal' && ((a.block && pathBlocks.has(a.block) && a.block !== plan.target) || a.block === fromBlock ||
+      const sigs = this.layout.accessories.filter((a) => a.type === 'signal' && ((a.block && pathBlocks.has(a.block) && (a.block !== plan.target || st.via)) || a.block === fromBlock ||
         plan.path.some((p) => this.tileIdx.get(Track.key(p.x, p.y))?.acc === a.id)));
+      const oldSigs = run.sigs || [];
       run.sigs = sigs.map((a) => a.id);
       for (const a of sigs) {
         if (this._hasAspects(a)) {
@@ -994,9 +1004,13 @@ class Engine extends EventEmitter {
           this.setAspect(a.id, diverging && slow >= 0 ? slow : Number(a.goAspect ?? 1));
         } else this.setAcc(a.id, 1);
       }
+      // semafory z poprzedniego odcinka drogi (przejazd bez zatrzymania), już za pociągiem → STOP
+      this._trainSignalsBack({ sigs: oldSigs.filter((x) => !run.sigs.includes(x)) });
+      // rezerwację drogi za pociągiem zwolnij dopiero, gdy ogon minie zwrotnice
+      if (run.behind) { this._releaseBehind(id, run, run.behind.keys, run.behind.block, loco); run.behind = null; }
       // 5) jazda
       const fwd = plan.reverse ? !lr.fwd : lr.fwd;
-      lr.scenStop = plan.target;
+      lr.scenStop = st.via ? null : plan.target;
       this.log('info', `Pociąg „${tr.name}”: ${bn(fromBlock)} → ${bn(plan.target)}${plan.reverse ? ' (zmiana kierunku)' : ''}${diverging ? ', przez rozjazd w bok' : ''}`);
       this._applySpeed(addr, this._stepForKmh(loco, kmh), fwd, 'auto');
       let wrong = null;
@@ -1009,12 +1023,30 @@ class Engine extends EventEmitter {
           const keep = new Set([...pathKeys, ...this._blockKeys(plan.target)]);
           for (const k of this._blockKeys(fromBlock)) if (!keep.has(k)) delete this.rt.resv[k];
         }
+        if (st.via) return left && lr.block === plan.target;
         return left && lr.block === plan.target && lr.step === 0 && (lr.eff || 0) === 0;
-      }, `Jedzie: ${bn(fromBlock)} → ${bn(plan.target)}`);
+      }, `Jedzie: ${bn(fromBlock)} → ${bn(plan.target)}${st.via ? ' (przejazd)' : ''}`);
       if (!alive()) return;
       if (wrong) {
         this._applySpeed(addr, 0, lr.fwd, 'auto');
         throw new Error(`wjechał na „${bn(wrong)}”, którego nie ma na drodze – sprawdź zwrotnice i ustawienie „Odwróć”`);
+      }
+      const stIdx = stops.indexOf(st);
+      if (st.via) {
+        // przejazd przez odcinek: bez zatrzymania, od razu szukamy dalszej drogi
+        if (endIdx < 0 && stIdx === stops.length - 1) run.round++;
+        this.log('info', `Pociąg „${tr.name}”: przejazd przez „${bn(plan.target)}”`);
+        this._trainActions(st, 'arrive', addr, run, sleep, alive);
+        const tk = new Set(this._blockKeys(plan.target));
+        run.behind = { keys: pathKeys.filter((k) => !tk.has(k)), block: lr.prevBlock };
+        if (endIdx < 0 && rounds && run.round >= rounds && stIdx === stops.length - 1) {
+          lr.scenStop = plan.target;
+          this._scheduleStop(addr, plan.target, 'scenario');
+          await waitUntil(() => lr.step === 0 && (lr.eff || 0) === 0, `Hamuje na „${bn(plan.target)}”`);
+          break;
+        }
+        i = (i + 1) % stops.length;
+        continue;
       }
       lr.scenStop = null;
       if (lr.stop && lr.stop.reason === 'scenario') lr.stop = null;
@@ -1022,11 +1054,11 @@ class Engine extends EventEmitter {
       this._trainSignalsBack(run);
       this._releaseResv(id, new Set(this._blockKeys(plan.target)));
       run.path = null;
-      const stIdx = stops.indexOf(st);
-      if (stIdx === stops.length - 1) run.round++;
+      run.behind = null;
+      if (stIdx === endIdx) run.round++;
       this.log('ok', `Pociąg „${tr.name}”: przystanek „${bn(plan.target)}”${rounds ? ` (okrążenie ${run.round}/${rounds})` : ''}`);
       await this._trainActions(st, 'arrive', addr, run, sleep, alive);
-      const last = rounds && run.round >= rounds && stIdx === stops.length - 1;
+      const last = rounds && run.round >= rounds && stIdx === endIdx;
       if (last) break;
       const dwell = Number(st.dwell ?? 30) * 1000;
       run.until = Date.now() + dwell;
@@ -1043,6 +1075,26 @@ class Engine extends EventEmitter {
       this.log('ok', `Pociąg „${tr.name}” – zakończył kursy`);
       this.emitState();
     }
+  }
+
+  // Zwolnij drogę za pociągiem: gdy poprzedni odcinek przestanie być zajęty i minie czas przejazdu długości pociągu
+  _releaseBehind(id, run, keys, prevBlock, loco) {
+    const tok = run.token;
+    const v = Math.max(5, this.speedCms(loco, this.rt.locos[loco.address]?.eff || 1));
+    const delay = ((Number(loco.lengthCm) || 25) / v) * 1000 + 2000;
+    const tick = () => {
+      if (!run.running || run.token !== tok) return;
+      if (prevBlock && this.rt.blocks[prevBlock]?.occupied) { setTimeout(tick, 500); return; }
+      setTimeout(() => {
+        if (!run.running || run.token !== tok) return;
+        const cur = new Set((run.path || []).map((p) => Track.key(p.x, p.y)));
+        const here = this.rt.locos[loco.address]?.block;
+        const keepB = new Set(here ? this._blockKeys(here) : []);
+        for (const k of keys) if (this.rt.resv[k] === id && !cur.has(k) && !keepB.has(k)) delete this.rt.resv[k];
+        this.emitState();
+      }, delay);
+    };
+    tick();
   }
 
   async _trainActions(st, when, addr, run, sleep, alive) {

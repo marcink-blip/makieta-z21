@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.9.1'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.9.2'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -1229,7 +1229,7 @@ function trainsCard() {
     const fns = Array.from({ length: 29 }, (_, n) => [n, `F${n}${loco?.fnNames?.[n] ? ' – ' + loco.fnNames[n] : ''}`]);
     const stops = (tr.stops || []).map((x, i) => {
       const acts = (x.actions || []).map((a, j) => `<div class="tact">
-          <select data-path="${p}.stops.${i}.actions.${j}.when">${opt([['arrive', 'po przyjeździe'], ['depart', 'przed odjazdem']], a.when || 'arrive')}</select>
+          ${x.via ? '<span class="muted small">przy wjeździe:</span>' : `<select data-path="${p}.stops.${i}.actions.${j}.when">${opt([['arrive', 'po przyjeździe'], ['depart', 'przed odjazdem']], a.when || 'arrive')}</select>`}
           <select data-path="${p}.stops.${i}.actions.${j}.fn" data-type="int">${opt(fns, a.fn ?? 2)}</select>
           <select data-path="${p}.stops.${i}.actions.${j}.mode" data-re>${opt([['pulse', 'na chwilę'], ['on', 'włącz'], ['off', 'wyłącz']], a.mode || 'pulse')}</select>
           ${(a.mode || 'pulse') === 'pulse' ? `<input type="number" min="0.5" step="0.5" value="${a.sec ?? 1.5}" data-path="${p}.stops.${i}.actions.${j}.sec" data-type="num" style="width:70px"><span class="muted small">s</span>` : ''}
@@ -1238,13 +1238,14 @@ function trainsCard() {
       return `<div class="tstop ${cur ? 'cur' : ''}">
         <div class="tstop-h">
           <span class="tnum">${i + 1}</span>
-          <label class="f">Przystanek<select data-path="${p}.stops.${i}.block" data-re>${opt(blocks, x.block, '— wybierz odcinek —')}</select></label>
+          <label class="f">Rodzaj<select data-path="${p}.stops.${i}.via" data-type="bool" data-re>${opt([['', 'postój'], ['1', 'przejazd przez']], x.via ? '1' : '')}</select></label>
+          <label class="f">${x.via ? 'Odcinek' : 'Przystanek'}<select data-path="${p}.stops.${i}.block" data-re>${opt(blocks, x.block, '— wybierz odcinek —')}</select></label>
           <label class="f">albo, gdy zajęty<select data-path="${p}.stops.${i}.alt" data-re>${opt(blocks.filter(([k]) => k !== x.block), x.alt, '—')}</select></label>
-          <label class="f">Postój [s]<input type="number" min="0" step="5" value="${x.dwell ?? 30}" data-path="${p}.stops.${i}.dwell" data-type="num" style="width:84px"></label>
+          ${x.via ? '<span class="muted small" style="align-self:center">jedzie tędy bez zatrzymania</span>' : `<label class="f">Postój [s]<input type="number" min="0" step="5" value="${x.dwell ?? 30}" data-path="${p}.stops.${i}.dwell" data-type="num" style="width:84px"></label>`}
           <div class="stepbtns" style="align-self:end"><button class="wb" data-act="tstop-move" data-id="${tr.id}" data-i="${i}" data-d="-1">${ic('chevup')}</button><button class="wb" data-act="tstop-move" data-id="${tr.id}" data-i="${i}" data-d="1">${ic('chevdown')}</button><button class="wb" data-act="tstop-del" data-id="${tr.id}" data-i="${i}">${ic('x')}</button></div>
         </div>
         ${acts}
-        <button class="btn sm" data-act="tact-add" data-id="${tr.id}" data-i="${i}">${ic('plus')}Akcja na przystanku (np. syrena, światła)</button>
+        <button class="btn sm" data-act="tact-add" data-id="${tr.id}" data-i="${i}">${ic('plus')}${x.via ? 'Akcja przy przejeździe (np. syrena)' : 'Akcja na przystanku (np. syrena, światła)'}</button>
       </div>`;
     }).join('');
     const where = S.st?.locos?.[tr.loco]?.block;
@@ -1261,7 +1262,7 @@ function trainsCard() {
         <label class="chk small" style="margin-bottom:8px" title="Zaznacz, gdy pociąg nie może jechać tyłem (np. pchane wagony bez sterownicy)"><input type="checkbox" ${tr.noReverse ? 'checked' : ''} data-path="${p}.noReverse"> tylko do przodu</label>
         <span class="muted small" style="align-self:center">${Number(tr.rounds) ? '' : '0 = bez końca · '}teraz stoi: <b>${where ? esc(bname(where)) : 'nieznane'}</b></span>
       </div>
-      <h3 style="margin:16px 0 8px">Przystanki <span class="muted small">– jeździ po kolei, po ostatnim wraca do pierwszego. Jeden przystanek = jazda w kółko: objeżdża pętlę i wraca na ten sam odcinek.</span></h3>
+      <h3 style="margin:16px 0 8px">Przystanki <span class="muted small">– jeździ po kolei, po ostatnim wraca do pierwszego. Jeden przystanek = jazda w kółko po pętli. „Przejazd przez” wymusza drogę przez wybrany odcinek bez zatrzymania.</span></h3>
       <div class="tstops">${stops || '<div class="muted small">Brak przystanków.</div>'}</div>
       <button class="btn" data-act="tstop-add" data-id="${tr.id}" style="margin-top:8px">${ic('plus')}Dodaj przystanek</button>
     </section>`;
