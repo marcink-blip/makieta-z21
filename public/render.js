@@ -187,10 +187,10 @@ const Render = (() => {
       const label = (stop ? 'STOP · ' : '') + b.name;
       const bw = label.length * fs * 0.56 + C * 0.5;
       const bh = C * (panel ? 0.4 : 0.46);
-      // pulpit: etykieta leży na torze (jak na schemacie), edytor: pod torem
+      // etykieta leży na torze (pulpit i edytor), żeby było jasne, do którego toru należy
       const cy = a.y * C + C / 2;
       // pulpit: etykieta na torze; gdy stoi tam lokomotywa – jej znacznik zastępuje etykietę, a STOP idzie nad tor
-      const ly = panel ? (here.length ? cy - C * 0.62 : cy) : a.y * C + C + C * 0.42;
+      const ly = panel && here.length ? cy - C * 0.62 : cy;
       if (!panel || !here.length || stop) {
         s += `<g class="bl${stop ? ' stop' : ''}"><rect x="${x - bw / 2}" y="${ly - bh / 2}" width="${bw}" height="${bh}" rx="${bh / 2}" class="bbadge"/>` +
           `<text x="${x}" y="${ly}" class="blabel" font-size="${fs}" text-anchor="middle">${esc(label)}</text></g>`;

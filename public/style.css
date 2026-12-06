@@ -584,3 +584,4 @@ kbd { display: inline-block; min-width: 20px; text-align: center; background: va
 .help dt { font-weight: 700; margin-top: 10px; }
 .help dd { margin: 0; }
 .help b, .help i { color: var(--text); }
+.tracksvg .bl { pointer-events: none; }
