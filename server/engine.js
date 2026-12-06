@@ -912,6 +912,7 @@ class Engine extends EventEmitter {
     const lr = tr && this.rt.locos[Number(tr.loco)];
     if (lr) {
       lr.scenStop = null;
+      delete lr.brakeMul;
       if (lr.stop && lr.stop.reason === 'scenario') { this._clearStopTimer(lr.address); lr.stop = null; }
       if (halt && lr.step > 0) this._applySpeed(lr.address, 0, lr.fwd, 'auto');
     }
@@ -988,6 +989,9 @@ class Engine extends EventEmitter {
     const stops = tr.stops.filter((x) => x.block);
     const rounds = Math.max(0, Number(tr.rounds) || 0);
     const kmh = Number(tr.kmh) || 40;
+    lr.brakeMul = Math.max(1, (Number(tr.brakeMul) || 100) / 100);
+    const trainLen = Number(tr.trainLen) || 0;
+    let settled = false; // true tylko, gdy pociąg sam dojechał i stanął na odcinku – wtedy znamy jego położenie
     // okrążenie kończy się na ostatnim przystanku z zatrzymaniem (przejazdy się nie liczą)
     let endIdx = -1;
     stops.forEach((x, k) => { if (!x.via) endIdx = k; });
@@ -1037,6 +1041,14 @@ class Engine extends EventEmitter {
       // 3) zwrotnice
       const { sets, diverging } = Track.pathSettings(this.tileIdx, plan.path);
       const changes = sets.filter((x) => (this.rt.acc[x.acc] || 0) !== x.state);
+      // ochrona: skład dłuższy niż odcinek, na którym stoi → ogon może stać na zwrotnicy; jej przestawienie = zwarcie / wykolejenie
+      if (changes.length && trainLen > 0 && settled && lr.block && lr.pos && lr.pos.known && !(lr.step > 0)) {
+        const tail = trainLen - this._pos(lr);
+        if (tail > 2) {
+          this._applySpeed(addr, 0, lr.fwd, 'auto');
+          throw new Error(`skład (${trainLen} cm) jest dłuższy niż odcinek „${bn(lr.block)}” – ogon (ok. ${Math.round(tail)} cm) stoi poza nim, prawdopodobnie na zwrotnicy. Nie przestawiam zwrotnic (groźba zwarcia). Ustaw je ręcznie albo użyj dłuższego odcinka i uruchom pociąg ponownie`);
+        }
+      }
       run.text = changes.length ? `Przestawiam zwrotnice (${changes.length})` : 'Droga ustawiona';
       this._routeSetting = true;
       for (const x of sets) this.setAcc(x.acc, x.state);
@@ -1066,7 +1078,24 @@ class Engine extends EventEmitter {
       const fwd = plan.reverse ? !lr.fwd : lr.fwd;
       lr.scenStop = st.via ? null : plan.target;
       this.log('info', `Pociąg „${tr.name}”: ${bn(fromBlock)} → ${bn(plan.target)}${plan.reverse ? ' (zmiana kierunku)' : ''}${diverging ? ', przez rozjazd w bok' : ''}`);
-      this._applySpeed(addr, this._stepForKmh(loco, kmh), fwd, 'auto');
+      let driveStep = this._stepForKmh(loco, kmh);
+      if (!st.via) {
+        // odcinek docelowy za krótki na zatrzymanie z tej prędkości → zwolnij (droga hamowania z kalibracji, z zapasem)
+        const tb = this._block(plan.target);
+        const tlen = Number(tb?.length) || 0;
+        const tmg = tb?.stopMargin ?? this.layout.settings.stopMargin ?? 10;
+        if (tlen > 0) {
+          let sp = driveStep;
+          while (sp > 1 && this.brakeCm(loco, sp) + tmg + 2 > tlen) sp--;
+          if (sp < driveStep) {
+            this.log('warn', `Pociąg „${tr.name}”: „${bn(plan.target)}” (${tlen} cm) jest za krótki na zatrzymanie z ${kmh} km/h – jadę wolniej (ok. ${Math.round(this.speedCms(loco, sp) * 3.132)} km/h)`);
+            driveStep = sp;
+          }
+          if (this.brakeCm(loco, sp) + tmg + 2 > tlen) this.log('error', `Pociąg „${tr.name}”: „${bn(plan.target)}” (${tlen} cm) jest za krótki nawet przy najmniejszej prędkości – lokomotywa może wyjechać poza odcinek`);
+        }
+      }
+      settled = false;
+      this._applySpeed(addr, driveStep, fwd, 'auto');
       let wrong = null;
       let left = plan.target !== fromBlock;
       await waitUntil(() => {
@@ -1103,6 +1132,7 @@ class Engine extends EventEmitter {
         continue;
       }
       lr.scenStop = null;
+      settled = true;
       if (lr.stop && lr.stop.reason === 'scenario') lr.stop = null;
       // 6) na przystanku: semafory z powrotem na STOP, zostaw tylko rezerwację peronu
       this._trainSignalsBack(run);
@@ -1247,7 +1277,8 @@ class Engine extends EventEmitter {
   // + ręczna korekta (dodatnia = staje wcześniej).
   brakeCm(loco, step) {
     if (!step) return 0;
-    return this._brakeRaw(loco, step) + this.frontCm(loco) + (Number(loco.stopOffset) || 0);
+    const mul = this.rt.locos[loco.address]?.brakeMul || 1; // pociąg z wagonami hamuje dłużej (ustawienie pociągu)
+    return this._brakeRaw(loco, step) * mul + this.frontCm(loco) + (Number(loco.stopOffset) || 0);
   }
 
   frontCm(loco) {
