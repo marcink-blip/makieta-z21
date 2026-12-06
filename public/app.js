@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.9.7'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.9.8'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -1266,6 +1266,8 @@ function trainsCard() {
         <label class="f">Prędkość [km/h]<input type="number" min="5" max="200" step="5" value="${tr.kmh ?? 40}" data-path="${p}.kmh" data-type="num" style="width:90px"></label>
         <label class="f">Ile okrążeń<input type="number" min="0" step="1" value="${tr.rounds ?? 0}" data-path="${p}.rounds" data-type="int" style="width:90px" title="0 = jeździ bez końca"></label>
         <label class="f" title="Długość lokomotywy z wagonami, od czoła do ostatniej osi. Gdy skład jest dłuższy niż odcinek, na którym stoi, program nie przestawi zwrotnic pod jego ogonem (groźba zwarcia) i zgłosi błąd. 0 = nie sprawdzaj.">Długość składu [cm]<input type="number" min="0" step="5" value="${tr.trainLen ?? 0}" data-path="${p}.trainLen" data-type="num" style="width:96px"></label>
+        <label class="f" title="Z której strony lokomotywy są sprzęgnięte wagony – patrząc od lokomotywy: przód to strona, w którą jedzie ona po wciśnięciu „Naprzód” (tam świecą światła F0 białe). Program liczy na tej podstawie, gdzie jest czoło i ogon całego składu: gdy lokomotywa popycha wagony, zatrzyma się wcześniej o ich długość.">Wagony są<select data-path="${p}.wagonSide" data-re>${opt([['', 'brak – tylko lokomotywa'], ['rear', 'z tyłu lokomotywy (ciągnie je jadąc naprzód)'], ['front', 'z przodu lokomotywy (popycha je jadąc naprzód)']], tr.wagonSide || '')}</select></label>
+        ${tr.wagonSide ? `<span class="muted small" style="align-self:center">wagony: ${Math.max(0, (Number(tr.trainLen) || 0) - (Number(loco?.lengthCm) || 0))} cm${loco?.lengthCm ? '' : ' – uzupełnij „Długość lokomotywy” w Lokomotywach'}</span>` : ''}
         <label class="f" title="Z wagonami droga hamowania jest dłuższa niż skalibrowana na samej lokomotywie. Np. 150 = o połowę dłuższa. Program zwalnia przed krótkimi odcinkami i wcześniej zaczyna hamować.">Droga hamowania [%]<input type="number" min="100" max="400" step="10" value="${tr.brakeMul ?? 100}" data-path="${p}.brakeMul" data-type="num" style="width:96px"></label>
         <label class="chk small" style="margin-bottom:8px" title="Zaznacz, gdy pociąg nie może jechać tyłem (np. pchane wagony bez sterownicy)"><input type="checkbox" ${tr.noReverse ? 'checked' : ''} data-path="${p}.noReverse"> tylko do przodu</label>
         <span class="muted small" style="align-self:center">${Number(tr.rounds) ? '' : '0 = bez końca · '}teraz stoi: <b>${where ? esc(bname(where)) : 'nieznane'}</b></span>

@@ -913,6 +913,7 @@ class Engine extends EventEmitter {
     if (lr) {
       lr.scenStop = null;
       delete lr.brakeMul;
+      delete lr.leadExtra;
       if (lr.stop && lr.stop.reason === 'scenario') { this._clearStopTimer(lr.address); lr.stop = null; }
       if (halt && lr.step > 0) this._applySpeed(lr.address, 0, lr.fwd, 'auto');
     }
@@ -1043,7 +1044,7 @@ class Engine extends EventEmitter {
       const changes = sets.filter((x) => (this.rt.acc[x.acc] || 0) !== x.state);
       // ochrona: skład dłuższy niż odcinek, na którym stoi → ogon może stać na zwrotnicy; jej przestawienie = zwarcie / wykolejenie
       if (changes.length && trainLen > 0 && settled && lr.block && lr.pos && lr.pos.known && !(lr.step > 0)) {
-        const tail = trainLen - this._pos(lr);
+        const tail = trainLen - this._pos(lr) - (lr.leadExtra || 0);
         if (tail > 2) {
           this._applySpeed(addr, 0, lr.fwd, 'auto');
           throw new Error(`skład (${trainLen} cm) jest dłuższy niż odcinek „${bn(lr.block)}” – ogon (ok. ${Math.round(tail)} cm) stoi poza nim, prawdopodobnie na zwrotnicy. Nie przestawiam zwrotnic (groźba zwarcia). Ustaw je ręcznie albo użyj dłuższego odcinka i uruchom pociąg ponownie`);
@@ -1076,6 +1077,9 @@ class Engine extends EventEmitter {
       if (run.behind) { this._releaseBehind(id, run, run.behind.keys, run.behind.block, loco); run.behind = null; }
       // 5) jazda
       const fwd = plan.reverse ? !lr.fwd : lr.fwd;
+      // wagony przed lokomotywą w tym kierunku jazdy → czoło składu wystaje przed lokomotywę o ich długość
+      // wagonSide: 'front' = wagony sprzęgnięte z przodu lokomotywy (popychane przy jeździe naprzód), 'rear' = z tyłu (popychane przy jeździe wstecz)
+      lr.leadExtra = trainLen > 0 && ((tr.wagonSide === 'front' && fwd) || (tr.wagonSide === 'rear' && !fwd)) ? Math.max(0, trainLen - (Number(loco.lengthCm) || 0)) : 0;
       lr.scenStop = st.via ? null : plan.target;
       this.log('info', `Pociąg „${tr.name}”: ${bn(fromBlock)} → ${bn(plan.target)}${plan.reverse ? ' (zmiana kierunku)' : ''}${diverging ? ', przez rozjazd w bok' : ''}`);
       let driveStep = this._stepForKmh(loco, kmh);
@@ -1278,7 +1282,9 @@ class Engine extends EventEmitter {
   brakeCm(loco, step) {
     if (!step) return 0;
     const mul = this.rt.locos[loco.address]?.brakeMul || 1; // pociąg z wagonami hamuje dłużej (ustawienie pociągu)
-    return this._brakeRaw(loco, step) * mul + this.frontCm(loco) + (Number(loco.stopOffset) || 0);
+    // wagony popychane przed lokomotywą wystają przed jej czoło – pociąg ma stanąć odpowiednio wcześniej
+    const lead = this.rt.locos[loco.address]?.leadExtra || 0;
+    return this._brakeRaw(loco, step) * mul + this.frontCm(loco) + (Number(loco.stopOffset) || 0) + lead;
   }
 
   frontCm(loco) {
