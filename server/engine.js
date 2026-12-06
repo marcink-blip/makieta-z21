@@ -988,7 +988,7 @@ class Engine extends EventEmitter {
     const stops = tr.stops.filter((x) => x.block);
     const rounds = Math.max(0, Number(tr.rounds) || 0);
     const kmh = Number(tr.kmh) || 40;
-    // okrążenie kończy się na ostatnim przystanku z postojem (przejazdy się nie liczą)
+    // okrążenie kończy się na ostatnim przystanku z zatrzymaniem (przejazdy się nie liczą)
     let endIdx = -1;
     stops.forEach((x, k) => { if (!x.via) endIdx = k; });
 
@@ -1116,7 +1116,7 @@ class Engine extends EventEmitter {
       if (last) break;
       const dwell = Number(st.dwell ?? 30) * 1000;
       run.until = Date.now() + dwell;
-      await waitUntil(() => Date.now() >= run.until, `Postój na „${bn(plan.target)}” ${st.dwell ?? 30} s`);
+      await waitUntil(() => Date.now() >= run.until, `Odjazd z „${bn(plan.target)}” za ${st.dwell ?? 30} s`);
       run.until = null;
       if (!alive()) return;
       await this._trainActions(st, 'depart', addr, run, sleep, alive);

@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.9.5'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.9.6'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -1244,10 +1244,10 @@ function trainsCard() {
       return `<div class="tstop ${cur ? 'cur' : ''}">
         <div class="tstop-h">
           <span class="tnum">${i + 1}</span>
-          <label class="f">Rodzaj<select data-path="${p}.stops.${i}.via" data-type="bool" data-re>${opt([['', 'postój'], ['1', 'przejazd przez']], x.via ? '1' : '')}</select></label>
+          <label class="f">Rodzaj<select data-path="${p}.stops.${i}.via" data-type="bool" data-re>${opt([['', 'zatrzymaj się'], ['1', 'przejedź bez zatrzymania']], x.via ? '1' : '')}</select></label>
           <label class="f">${x.via ? 'Odcinek' : 'Przystanek'}<select data-path="${p}.stops.${i}.block" data-re>${opt(blocks, x.block, '— wybierz odcinek —')}</select></label>
           <label class="f">albo, gdy zajęty<select data-path="${p}.stops.${i}.alt" data-re>${opt(blocks.filter(([k]) => k !== x.block), x.alt, '—')}</select></label>
-          ${x.via ? '<span class="muted small" style="align-self:center">jedzie tędy bez zatrzymania</span>' : `<label class="f">Postój [s]<input type="number" min="0" step="5" value="${x.dwell ?? 30}" data-path="${p}.stops.${i}.dwell" data-type="num" style="width:84px"></label>`}
+          ${x.via ? '<span class="muted small" style="align-self:center">jedzie tędy bez zatrzymania</span>' : `<label class="f" title="Po zatrzymaniu pociąg odjeżdża po tylu sekundach. 0 = od razu (zatrzyma się tylko na czas hamowania, np. żeby zmienić kierunek)">Odjazd po [s]<input type="number" min="0" step="5" value="${x.dwell ?? 30}" data-path="${p}.stops.${i}.dwell" data-type="num" style="width:84px"></label>`}
           <div class="stepbtns" style="align-self:end"><button class="wb" data-act="tstop-move" data-id="${tr.id}" data-i="${i}" data-d="-1">${ic('chevup')}</button><button class="wb" data-act="tstop-move" data-id="${tr.id}" data-i="${i}" data-d="1">${ic('chevdown')}</button><button class="wb" data-act="tstop-del" data-id="${tr.id}" data-i="${i}">${ic('x')}</button></div>
         </div>
         ${acts}
@@ -1268,7 +1268,7 @@ function trainsCard() {
         <label class="chk small" style="margin-bottom:8px" title="Zaznacz, gdy pociąg nie może jechać tyłem (np. pchane wagony bez sterownicy)"><input type="checkbox" ${tr.noReverse ? 'checked' : ''} data-path="${p}.noReverse"> tylko do przodu</label>
         <span class="muted small" style="align-self:center">${Number(tr.rounds) ? '' : '0 = bez końca · '}teraz stoi: <b>${where ? esc(bname(where)) : 'nieznane'}</b></span>
       </div>
-      <h3 style="margin:16px 0 8px">Przystanki <span class="muted small">– jeździ po kolei, po ostatnim wraca do pierwszego. Jeden przystanek = jazda w kółko po pętli. „Przejazd przez” wymusza drogę przez wybrany odcinek bez zatrzymania.</span></h3>
+      <h3 style="margin:16px 0 8px">Przystanki <span class="muted small">– jeździ po kolei, po ostatnim wraca do pierwszego. Jeden przystanek = jazda w kółko po pętli. „Przejedź bez zatrzymania” wymusza drogę przez wybrany odcinek.</span></h3>
       <div class="tstops">${stops || '<div class="muted small">Brak przystanków.</div>'}</div>
       <button class="btn" data-act="tstop-add" data-id="${tr.id}" style="margin-top:8px">${ic('plus')}Dodaj przystanek</button>
     </section>`;
@@ -1318,7 +1318,7 @@ function autoHelp() {
     <section class="card help">
       <h3>Co do czego służy</h3>
       <div class="tscroll"><table class="t"><thead><tr><th>Narzędzie</th><th>Do czego</th><th>Drogę wybiera</th></tr></thead><tbody>
-        <tr><td><b>Pociągi</b></td><td>Jazda między przystankami. Kilka pociągów naraz, postoje, akcje (syrena, światła), objazdy, przejazd przez wskazany odcinek.</td><td>program</td></tr>
+        <tr><td><b>Pociągi</b></td><td>Jazda między przystankami. Kilka pociągów naraz, czas oczekiwania na przystanku, akcje (syrena, światła), objazdy, przejazd przez wskazany odcinek bez zatrzymania.</td><td>program</td></tr>
         <tr><td><b>Trasy</b></td><td>Ustawienie zwrotnic i semafora jednym kliknięciem, gdy sam prowadzisz pociąg z pulpitu. Można ich też użyć w scenariuszu.</td><td>Ty (przy tworzeniu trasy)</td></tr>
         <tr><td><b>Scenariusze</b></td><td>Dokładnie rozpisana lista kroków dla jednej lokomotywy: jedź, zatrzymaj, postój, funkcja, trasa, semafor, jazda wstecz przez X s.</td><td>Ty, w krokach</td></tr>
         <tr><td><b>Wahadła</b></td><td>Jazda tam i z powrotem między dwoma odcinkami. Pociąg z dwoma przystankami robi to samo i lepiej.</td><td>nikt</td></tr>
@@ -1341,9 +1341,9 @@ function autoHelp() {
         <dt>Dwa pociągi jeżdżą na zmianę po stacji</dt>
         <dd>Pociąg 1: Stacja tor 1 → Szlak górny. Pociąg 2: Stacja tor 2 → Łuk prawy. Uruchom oba (albo w harmonogramie dwie pozycje „Pociąg” z opcją „tylko uruchom”). Pilnują się same.</dd>
         <dt>Lokomotywa jeździ w kółko i przy peronie trąbi</dt>
-        <dd>Pociąg z jednym przystankiem „Peron”, postój 30 s, akcja „po przyjeździe: syrena”, okrążeń: 0 (bez końca).</dd>
+        <dd>Pociąg z jednym przystankiem „Peron”, odjazd po 30 s, akcja „po przyjeździe: syrena”, okrążeń: 0 (bez końca).</dd>
         <dt>Pociąg ma zajechać na boczny tor i wrócić</dt>
-        <dd>Przystanki: Stacja (postój) → Boczny tor (<i>przejazd przez</i>) → Stacja (postój).</dd>
+        <dd>Przystanki: Stacja (zatrzymaj się) → Boczny tor (<i>przejedź bez zatrzymania</i>) → Stacja (zatrzymaj się).</dd>
         <dt>Pociąg jeździ co 15 minut od 16:00 do 22:00</dt>
         <dd>Harmonogram: uruchamianie „co kilka minut”, co 15, od 16:00 do 22:00, pozycja „Pociąg”, „do końca okrążeń”, aktywny.</dd>
         <dt>Dokładnie rozpisany pokaz</dt>
