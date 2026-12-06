@@ -585,3 +585,5 @@ kbd { display: inline-block; min-width: 20px; text-align: center; background: va
 .help dd { margin: 0; }
 .help b, .help i { color: var(--text); }
 .tracksvg .bl { pointer-events: none; }
+.consist { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 10px 0; display: flex; flex-direction: column; gap: 10px; }
+.consist .stepbtns { display: flex; gap: 2px; }

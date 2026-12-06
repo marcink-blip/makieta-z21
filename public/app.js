@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.9.9'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.10.0'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -716,6 +716,51 @@ function renderLocos() {
   </div>`;
 }
 
+// Skład lokomotywy: lokomotywa + wagony (kolejność od lokomotywy na zewnątrz). side: 'rear' = wagony z tyłu, 'front' = z przodu.
+// total = długość całego składu; lead = odległość od czoła składu do pierwszej części, którą widzi detektor, gdy skład jedzie
+// wagonami do przodu (suma długości wagonów bez poboru prądu z przodu, aż do pierwszego oświetlonego).
+function consistInfo(loco, cons) {
+  const ws = (cons && cons.wagons) || [];
+  const locoLen = Number(loco && loco.lengthCm) || 0;
+  const total = locoLen + ws.reduce((a, w) => a + (Number(w.lengthCm) || 0), 0);
+  let lead = 0;
+  for (let i = ws.length - 1; i >= 0; i--) {
+    if (ws[i].lit) break;
+    lead += Number(ws[i].lengthCm) || 0;
+  }
+  return { total, lead, locoLen };
+}
+
+function consistsCard(l) {
+  const p = 'locos#' + l.id;
+  const list = l.consists || [];
+  const cards = list.map((c, i) => {
+    const cp = `${p}.consists.${i}`;
+    const info = consistInfo(l, c);
+    const wrows = (c.wagons || []).map((w, j) => `<tr>
+      <td class="muted">${j + 1}</td>
+      <td><input type="text" value="${esc(w.name || '')}" data-path="${cp}.wagons.${j}.name" placeholder="np. węglarka"></td>
+      <td><input type="number" min="0" step="0.5" value="${w.lengthCm ?? ''}" data-path="${cp}.wagons.${j}.lengthCm" data-type="num" data-re style="width:90px"></td>
+      <td><label class="chk small"><input type="checkbox" ${w.lit ? 'checked' : ''} data-path="${cp}.wagons.${j}.lit" data-re> pobiera prąd (oświetlenie)</label></td>
+      <td class="nowrap stepbtns"><button class="wb" data-act="cons-wmove" data-id="${l.id}" data-i="${i}" data-j="${j}" data-d="-1">${ic('chevup')}</button><button class="wb" data-act="cons-wmove" data-id="${l.id}" data-i="${i}" data-j="${j}" data-d="1">${ic('chevdown')}</button><button class="wb" data-act="cons-wdel" data-id="${l.id}" data-i="${i}" data-j="${j}">${ic('x')}</button></td></tr>`).join('');
+    return `<div class="consist">
+      <div class="row" style="align-items:flex-end">
+        <label class="f">Nazwa składu<input type="text" value="${esc(c.name || '')}" data-path="${cp}.name" data-re></label>
+        <label class="f">Wagony są<select data-path="${cp}.side" data-re><option value="rear" ${c.side !== 'front' ? 'selected' : ''}>z tyłu lokomotywy (ciągnie je jadąc naprzód)</option><option value="front" ${c.side === 'front' ? 'selected' : ''}>z przodu lokomotywy (popycha je jadąc naprzód)</option></select></label>
+        <button class="btn sm danger" data-act="cons-del" data-id="${l.id}" data-i="${i}">${ic('trash')}Usuń skład</button>
+      </div>
+      <div class="tscroll"><table class="t"><thead><tr><th>#</th><th>Wagon (od lokomotywy na zewnątrz)</th><th>Długość [cm]</th><th>Detektor</th><th></th></tr></thead><tbody>${wrows || '<tr><td colspan="5" class="muted small">Brak wagonów – sama lokomotywa.</td></tr>'}</tbody></table></div>
+      <div class="row" style="align-items:center"><button class="btn sm" data-act="cons-wadd" data-id="${l.id}" data-i="${i}">${ic('plus')}Dodaj wagon</button>
+        <span class="muted small">Długość składu: <b>${fmt(info.total, 1)} cm</b>${info.locoLen ? '' : ' – uzupełnij „Długość lokomotywy” w karcie lokomotywy'}. Gdy wagony jadą z przodu, detektor zauważy skład ${info.lead > 0 ? `<b>${fmt(info.lead, 1)} cm</b> za jego czołem (wagon bez prądu z przodu)` : 'od razu (z przodu jest część pobierająca prąd)'}.</span></div>
+    </div>`;
+  }).join('');
+  return `<section class="card">
+    <div class="card-h"><h2>Składy (wagony)</h2><button class="btn pri" data-act="cons-add" data-id="${l.id}">${ic('plus')}Nowy skład</button></div>
+    <p class="small muted" style="margin-top:0">Opisz, jakie wagony ciągnie lub popycha ta lokomotywa. W Pociągach wybierzesz tylko nazwę składu – program sam policzy długość składu, o ile wcześniej ma zatrzymać czoło (wagony bez prądu popychane z przodu) i czy ogon mieści się na odcinku. Wagon, który pobiera prąd (oświetlenie, opornik w osiach), jest dla detektora widoczny.</p>
+    ${cards || '<div class="muted small">Brak składów – lokomotywa jeździ sama.</div>'}
+  </section>`;
+}
+
 function locoDetail(l) {
   const p = 'locos#' + l.id;
   const lr = S.st?.locos?.[l.address];
@@ -801,6 +846,8 @@ function locoDetail(l) {
     <h3 style="margin-top:18px">Nazwy funkcji</h3>
     <div class="fn-grid">${fnInputs}</div>
   </section>
+
+  ${consistsCard(l)}
 
   <section class="card">
     <div class="card-h"><h2>Kalibracja prędkości i hamowania</h2></div>
@@ -1265,9 +1312,10 @@ function trainsCard() {
         <label class="f">Lokomotywa<select data-path="${p}.loco" data-type="int" data-re>${opt(L().locos.map((l) => [l.address, `${l.name} (adr. ${l.address})`]), tr.loco)}</select></label>
         <label class="f">Prędkość [km/h]<input type="number" min="5" max="200" step="5" value="${tr.kmh ?? 40}" data-path="${p}.kmh" data-type="num" style="width:90px"></label>
         <label class="f">Ile okrążeń<input type="number" min="0" step="1" value="${tr.rounds ?? 0}" data-path="${p}.rounds" data-type="int" style="width:90px" title="0 = jeździ bez końca"></label>
-        <label class="f" title="Długość lokomotywy z wagonami, od czoła do ostatniej osi. Gdy skład jest dłuższy niż odcinek, na którym stoi, program nie przestawi zwrotnic pod jego ogonem (groźba zwarcia) i zgłosi błąd. 0 = nie sprawdzaj.">Długość składu [cm]<input type="number" min="0" step="5" value="${tr.trainLen ?? 0}" data-path="${p}.trainLen" data-type="num" style="width:96px"></label>
+        ${(loco?.consists || []).length ? `<label class="f" title="Skład opisany w Lokomotywach → Składy (wagony). Program sam liczy z niego długość, przesunięcie zatrzymania i sprawdzanie ogona.">Skład<select data-path="${p}.consist" data-re>${opt((loco.consists || []).map((c) => [c.id, `${c.name} (${fmt(consistInfo(loco, c).total, 1)} cm)`]), tr.consist || '', 'sama lokomotywa / ręcznie')}</select></label>` : ''}
+        ${tr.consist && (loco?.consists || []).some((c) => c.id === tr.consist) ? '' : `        <label class="f" title="Długość lokomotywy z wagonami, od czoła do ostatniej osi. Gdy skład jest dłuższy niż odcinek, na którym stoi, program nie przestawi zwrotnic pod jego ogonem (groźba zwarcia) i zgłosi błąd. 0 = nie sprawdzaj.">Długość składu [cm]<input type="number" min="0" step="5" value="${tr.trainLen ?? 0}" data-path="${p}.trainLen" data-type="num" style="width:96px"></label>
         <label class="f" title="Z której strony lokomotywy są sprzęgnięte wagony – patrząc od lokomotywy: przód to strona, w którą jedzie ona po wciśnięciu „Naprzód” (tam świecą światła F0 białe). Dotyczy wagonów BEZ poboru prądu (detektor ich nie widzi): gdy lokomotywa je popycha, zatrzyma się wcześniej o ich długość. Gdy popychany wagon ma oświetlenie widoczne dla detektora albo lokomotywa jedzie z przodu, wybierz „bez przesunięcia”. Długość składu wpisz zawsze (lokomotywa + wszystkie wagony).">Wagony są<select data-path="${p}.wagonSide" data-re>${opt([['', 'bez przesunięcia (czoło składu wykrywa detektor)'], ['rear', 'z tyłu lokomotywy (ciągnie je jadąc naprzód)'], ['front', 'z przodu lokomotywy (popycha je jadąc naprzód)']], tr.wagonSide || '')}</select></label>
-        ${tr.wagonSide ? `<span class="muted small" style="align-self:center">wagony: ${Math.max(0, (Number(tr.trainLen) || 0) - (Number(loco?.lengthCm) || 0))} cm${loco?.lengthCm ? '' : ' – uzupełnij „Długość lokomotywy” w Lokomotywach'}</span>` : ''}
+        ${tr.wagonSide ? `<span class="muted small" style="align-self:center">wagony: ${Math.max(0, (Number(tr.trainLen) || 0) - (Number(loco?.lengthCm) || 0))} cm${loco?.lengthCm ? '' : ' – uzupełnij „Długość lokomotywy” w Lokomotywach'}</span>` : ''}`}
         <label class="f" title="Z wagonami droga hamowania jest dłuższa niż skalibrowana na samej lokomotywie. Np. 150 = o połowę dłuższa. Program zwalnia przed krótkimi odcinkami i wcześniej zaczyna hamować.">Droga hamowania [%]<input type="number" min="100" max="400" step="10" value="${tr.brakeMul ?? 100}" data-path="${p}.brakeMul" data-type="num" style="width:96px"></label>
         <label class="chk small" style="margin-bottom:8px" title="Zaznacz, gdy pociąg nie może jechać tyłem (np. pchane wagony bez sterownicy)"><input type="checkbox" ${tr.noReverse ? 'checked' : ''} data-path="${p}.noReverse"> tylko do przodu</label>
         <span class="muted small" style="align-self:center">${Number(tr.rounds) ? '' : '0 = bez końca · '}teraz stoi: <b>${where ? esc(bname(where)) : 'nieznane'}</b></span>
@@ -1613,6 +1661,26 @@ const ACT = {
     if (!l || !confirm('Usunąć zdjęcie?')) return;
     await fetch('/api/photo?loco=' + encodeURIComponent(l.id), { method: 'DELETE' });
     delete l.photo;
+    changed(true);
+  },
+  'cons-add': (el) => { const l = L().locos.find((x) => x.id === el.dataset.id); l.consists = l.consists || []; l.consists.push({ id: uid('c'), name: `Skład ${l.consists.length + 1}`, side: 'rear', wagons: [{ name: 'wagon', lengthCm: 9, lit: false }] }); changed(true); },
+  'cons-del': (el) => {
+    const l = L().locos.find((x) => x.id === el.dataset.id);
+    const c = l.consists[Number(el.dataset.i)];
+    if (!c || !confirm(`Usunąć skład „${c.name}”?`)) return;
+    l.consists.splice(Number(el.dataset.i), 1);
+    for (const t of L().trains || []) if (t.consist === c.id) delete t.consist;
+    changed(true);
+  },
+  'cons-wadd': (el) => { const l = L().locos.find((x) => x.id === el.dataset.id); const c = l.consists[Number(el.dataset.i)]; c.wagons = c.wagons || []; c.wagons.push({ name: 'wagon', lengthCm: 9, lit: false }); changed(true); },
+  'cons-wdel': (el) => { const l = L().locos.find((x) => x.id === el.dataset.id); l.consists[Number(el.dataset.i)].wagons.splice(Number(el.dataset.j), 1); changed(true); },
+  'cons-wmove': (el) => {
+    const l = L().locos.find((x) => x.id === el.dataset.id);
+    const ws = l.consists[Number(el.dataset.i)].wagons;
+    const j = Number(el.dataset.j);
+    const k = j + Number(el.dataset.d);
+    if (k < 0 || k >= ws.length) return;
+    [ws[j], ws[k]] = [ws[k], ws[j]];
     changed(true);
   },
   'loco-del': (el) => {

@@ -991,7 +991,19 @@ class Engine extends EventEmitter {
     const rounds = Math.max(0, Number(tr.rounds) || 0);
     const kmh = Number(tr.kmh) || 40;
     lr.brakeMul = Math.max(1, (Number(tr.brakeMul) || 100) / 100);
-    const trainLen = Number(tr.trainLen) || 0;
+    // skład z karty lokomotywy (Lokomotywy → Składy) albo ręczne pola pociągu
+    const cons = (loco.consists || []).find((c) => c.id === tr.consist);
+    let trainLen = Number(tr.trainLen) || 0;
+    let wagonSide = tr.wagonSide || '';
+    let leadDist = Math.max(0, trainLen - (Number(loco.lengthCm) || 0));
+    if (cons) {
+      const ws = cons.wagons || [];
+      trainLen = (Number(loco.lengthCm) || 0) + ws.reduce((a, w) => a + (Number(w.lengthCm) || 0), 0);
+      wagonSide = cons.side === 'front' ? 'front' : 'rear';
+      leadDist = 0; // odległość od czoła składu do pierwszej części widocznej dla detektora (wagony bez prądu z przodu)
+      for (let k = ws.length - 1; k >= 0; k--) { if (ws[k].lit) break; leadDist += Number(ws[k].lengthCm) || 0; }
+      if (!ws.length) wagonSide = '';
+    }
     let settled = false; // true tylko, gdy pociąg sam dojechał i stanął na odcinku – wtedy znamy jego położenie
     // okrążenie kończy się na ostatnim przystanku z zatrzymaniem (przejazdy się nie liczą)
     let endIdx = -1;
@@ -1079,7 +1091,7 @@ class Engine extends EventEmitter {
       const fwd = plan.reverse ? !lr.fwd : lr.fwd;
       // wagony przed lokomotywą w tym kierunku jazdy → czoło składu wystaje przed lokomotywę o ich długość
       // wagonSide: 'front' = wagony sprzęgnięte z przodu lokomotywy (popychane przy jeździe naprzód), 'rear' = z tyłu (popychane przy jeździe wstecz)
-      lr.leadExtra = trainLen > 0 && ((tr.wagonSide === 'front' && fwd) || (tr.wagonSide === 'rear' && !fwd)) ? Math.max(0, trainLen - (Number(loco.lengthCm) || 0)) : 0;
+      lr.leadExtra = trainLen > 0 && ((wagonSide === 'front' && fwd) || (wagonSide === 'rear' && !fwd)) ? leadDist : 0;
       lr.scenStop = st.via ? null : plan.target;
       this.log('info', `Pociąg „${tr.name}”: ${bn(fromBlock)} → ${bn(plan.target)}${plan.reverse ? ' (zmiana kierunku)' : ''}${diverging ? ', przez rozjazd w bok' : ''}`);
       let driveStep = this._stepForKmh(loco, kmh);
