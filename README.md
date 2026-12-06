@@ -18,6 +18,7 @@ Działa w przeglądarce (Mac, iPad, telefon). Serwer uruchamiasz na Macu w tej s
 ## Uruchamianie
 
 W Finderze otwórz folder `makieta-z21` (w katalogu domowym) i kliknij dwukrotnie **„Start Makieta.command”**.
+Albo kliknij dwukrotnie **„Makieta HO”** (aplikacja z ikoną, w tym samym folderze). Można ją przeciągnąć do Docka lub zrobić jej alias na pulpicie (⌥⌘ + przeciągnięcie); musi zostać w folderze `makieta-z21`.
 Skrypt sprawdzi aktualizacje na GitHubie, uruchomi serwer i otworzy przeglądarkę na http://localhost:8080.
 Za pierwszym razem macOS może zapytać o zgodę na uruchomienie – wybierz „Otwórz”.
 

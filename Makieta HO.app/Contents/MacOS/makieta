@@ -1,0 +1,12 @@
+#!/bin/bash
+# Uruchamia Makieta HO: otwiera „Start Makieta.command” w Terminalu (serwer działa w jego oknie).
+# Aplikacja musi leżeć w folderze makieta-z21 (obok pliku „Start Makieta.command”) – skrót/alias/Dock jest w porządku.
+DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
+URL="http://localhost:8080"
+# serwer już działa – tylko otwórz przeglądarkę
+if curl -s -m 1 "$URL/api/version" >/dev/null 2>&1; then open "$URL"; exit 0; fi
+if [ ! -f "$DIR/Start Makieta.command" ]; then
+  osascript -e 'display dialog "Nie znaleziono pliku „Start Makieta.command”. Aplikacja musi leżeć w folderze makieta-z21." buttons {"OK"} with icon stop'
+  exit 1
+fi
+open -a Terminal "$DIR/Start Makieta.command"
