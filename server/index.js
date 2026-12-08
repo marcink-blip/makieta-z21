@@ -9,7 +9,7 @@ const os = require('os');
 const store = require('./store');
 const { Engine } = require('./engine');
 
-const PORT = Number(process.env.PORT) || 8080;
+const PORT = process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 8080;
 const VERSION = '0.10.0'; // musi się zgadzać z APP_VERSION w public/app.js
 const ROOT = path.join(__dirname, '..');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon' };
@@ -175,10 +175,11 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
+  const port = server.address().port;
   console.log(`\n  Makieta HO – sterowanie Z21 (wersja ${VERSION})`);
-  console.log(`  Otwórz w przeglądarce:  http://localhost:${PORT}`);
+  console.log(`  Otwórz w przeglądarce:  http://localhost:${port}`);
   for (const list of Object.values(os.networkInterfaces())) {
-    for (const a of list || []) if (a.family === 'IPv4' && !a.internal) console.log(`  Z tabletu/telefonu:     http://${a.address}:${PORT}`);
+    for (const a of list || []) if (a.family === 'IPv4' && !a.internal) console.log(`  Z tabletu/telefonu:     http://${a.address}:${port}`);
   }
   console.log('');
 });

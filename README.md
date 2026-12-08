@@ -77,6 +77,10 @@ shared/track.js      geometria toru i graf sąsiedztwa odcinków
 public/              interfejs w przeglądarce
 ```
 
+## Testy regresji
+
+Uruchom `node --test` w katalogu projektu. Testy uruchamiają serwer i symulator Z21 z tymczasowym planem i danymi.
+
 ## Ograniczenia (wersja 0.1)
 
 - Sygnał STOP działa w obu kierunkach jazdy na danym odcinku.
