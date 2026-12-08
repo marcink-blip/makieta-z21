@@ -118,7 +118,12 @@ test('STOP kasuje wznowienie po semaforze i blokuje jazdę do potwierdzenia zasi
 });
 
 test('zapis starego planu nie cofa wstrzymania harmonogramu przez STOP', async (t) => {
-  const { request, cmd, state, waitState } = await simulator(t, addAutomation);
+  const { request, cmd, state, waitState } = await simulator(t, (layout) => {
+    addAutomation(layout);
+    const later = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    const time = [later.getHours(), later.getMinutes()].map((part) => String(part).padStart(2, '0')).join(':');
+    Object.assign(layout.schedules[0], { enabled: true, trigger: { type: 'time', time } });
+  });
   const oldLayout = await request('layout');
   await cmd('estop');
   assert.equal((await state()).scheduleOn, false);
