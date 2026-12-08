@@ -12,6 +12,7 @@ const SIM_DETECTORS = [{ nid: 0x5a01, addr: 1 }, { nid: 0x5a02, addr: 2 }];
 class FakeZ21 {
   constructor() {
     this.sock = null;
+    this.port = null;
     this.clients = new Map();
     this.power = true;
     this.estop = false;
@@ -26,16 +27,21 @@ class FakeZ21 {
 
   listen(port, host) {
     return new Promise((resolve) => {
-      this.sock = dgram.createSocket('udp4');
-      this.sock.on('message', (m, r) => this._onMessage(m, r));
-      this.sock.on('error', () => {});
-      this.sock.bind(port, host, resolve);
+      const sock = this.sock = dgram.createSocket('udp4');
+      sock.on('message', (m, r) => this._onMessage(m, r));
+      sock.on('error', () => {});
+      sock.bind(port, host, () => {
+        if (this.sock !== sock) return;
+        this.port = sock.address().port;
+        resolve(this.port);
+      });
     });
   }
 
   close() {
     if (this.sock) { try { this.sock.close(); } catch (_) { /* ignoruj */ } }
     this.sock = null;
+    this.port = null;
   }
 
   _pkt(header, data = []) {

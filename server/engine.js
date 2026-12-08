@@ -4,11 +4,12 @@
 // nawet wtedy, gdy żadna przeglądarka nie jest otwarta.
 
 const EventEmitter = require('events');
+const fs = require('fs');
+const path = require('path');
 const Track = require('../shared/track');
 const { Z21 } = require('./z21');
 const { FakeZ21 } = require('./fake-z21');
 
-const SIM_PORT = 21199;
 const hex4 = (n) => n.toString(16).padStart(4, '0');
 
 class Engine extends EventEmitter {
@@ -18,7 +19,9 @@ class Engine extends EventEmitter {
     this.layout = store.load();
     this.z21 = new Z21();
     this.fake = null;
-    this.rt = { blocks: {}, locos: {}, acc: {}, sensors: {}, shuttles: {}, calib: null, learn: null };
+    this.rt = { blocks: {}, locos: {}, acc: {}, sensors: {}, shuttles: {}, tails: [], calib: null, learn: null };
+    this.emergencyStopActive = false;
+    this.resumeRequested = false;
     this.timers = {};
     this.logBuf = [];
     this.simSensors = {};
@@ -50,8 +53,10 @@ class Engine extends EventEmitter {
     }
     newLayout._rev = (Number(this.layout._rev) || 1) + 1;
     const a = this.layout.settings;
-    const b = newLayout.settings;
+    const b = newLayout.settings ||= {};
+    if (this.emergencyStopActive) b.scheduleOn = false;
     const connChanged = a.mode !== b.mode || a.host !== b.host || Number(a.port) !== Number(b.port);
+    this._stopChangedAutomations(newLayout);
     this.layout = this.store.normalize(newLayout);
     this.store.save(this.layout);
     this._rebuild();
@@ -155,11 +160,12 @@ class Engine extends EventEmitter {
     this._applyAccSettings();
     const s = this.layout.settings;
     if (s.mode === 'sim') {
-      const go = () => this.z21.connect('127.0.0.1', SIM_PORT);
       if (!this.fake) {
-        this.fake = new FakeZ21();
-        this.fake.listen(SIM_PORT, '127.0.0.1').then(go);
-      } else go();
+        const fake = this.fake = new FakeZ21();
+        fake.listen(0, '127.0.0.1').then((port) => {
+          if (this.fake === fake) this.z21.connect('127.0.0.1', port);
+        });
+      } else if (this.fake.port) this.z21.connect('127.0.0.1', this.fake.port);
       this.log('info', 'Tryb symulacji – wirtualna centralka Z21');
     } else {
       if (this.fake) { this.fake.close(); this.fake = null; }
@@ -181,7 +187,12 @@ class Engine extends EventEmitter {
     z.on('log', (lvl, msg) => this.log(lvl, msg));
     z.on('info', () => this.emitState());
     z.on('track', (t) => {
-      if (t.estop) this.log('warn', 'Zatrzymanie awaryjne');
+      if (t.estop && !this.emergencyStopActive) this._emergencyStop(false);
+      if (this.resumeRequested && t.power && !t.estop && !t.short && !t.prog) {
+        this.emergencyStopActive = false;
+        this.resumeRequested = false;
+        this._writeRuntime();
+      }
       this.emitState();
     });
     z.on('sys', () => this.emitState());
@@ -206,6 +217,7 @@ class Engine extends EventEmitter {
     const echo = Date.now() - (lr.lastTx || 0) < 600; // echo własnego polecenia
     if (!echo && (i.step !== lr.step || i.fwd !== lr.fwd)) {
       // zmiana z innego pulpitu (aplikacja Roco, multiMAUS…)
+      if (!this.emergencyStopActive) this._stopLocoAutomation(i.addr, false);
       this._applySpeed(i.addr, i.step, i.fwd, 'external');
     }
     this.emitState();
@@ -248,24 +260,37 @@ class Engine extends EventEmitter {
     return this.layout.blocks.filter((b) => b.sensor && b.sensor.startsWith('can:') && !this.rt.sensors[b.sensor]).map((b) => b.sensor);
   }
 
-  // Położenie lokomotyw przetrwa restart serwera (data/runtime.json).
-  _runtimeFile() { return require('path').join(__dirname, '..', 'data', 'runtime.json'); }
+  // Położenie lokomotyw, STOP i ochrona zwrotnic przetrwają restart serwera.
+  _runtimeFile() { return path.join(__dirname, '..', 'data', 'runtime.json'); }
   _loadRuntime() {
     try {
-      const r = JSON.parse(require('fs').readFileSync(this._runtimeFile(), 'utf8'));
+      const r = JSON.parse(fs.readFileSync(this._runtimeFile(), 'utf8'));
       for (const [a, v] of Object.entries(r.locos || {})) {
         this.rt.locos[a] = { address: Number(a), step: 0, fwd: v.fwd !== false, fn: [], block: v.block || null, lastBlock: v.lastBlock || null, orient: v.orient || null, exitSide: v.exitSide || null, enteredAt: 0, stop: null, pos: null, enterSrc: 'zapamiętane' };
       }
+      this.emergencyStopActive = r.emergencyStop === true;
+      this.rt.tails = (r.tails || []).map((tail) => ({ ...tail, keys: new Set(tail.keys), blocks: new Set(tail.blocks) }));
     } catch (_) { /* brak pliku */ }
   }
   _saveRuntime() {
     if (this._rtSave) return; // zapis najwyżej raz na sekundę
     this._rtSave = setTimeout(() => {
       this._rtSave = null;
-      const locos = {};
-      for (const [a, l] of Object.entries(this.rt.locos)) locos[a] = { block: l.block, lastBlock: l.lastBlock || null, fwd: l.fwd, orient: l.orient || null, exitSide: l.exitSide || null };
-      try { require('fs').writeFileSync(this._runtimeFile(), JSON.stringify({ locos })); } catch (_) { /* ignoruj */ }
+      this._writeRuntime();
     }, 1000);
+  }
+
+  _writeRuntime() {
+    const locos = {};
+    for (const [a, l] of Object.entries(this.rt.locos)) locos[a] = { block: l.block, lastBlock: l.lastBlock || null, fwd: l.fwd, orient: l.orient || null, exitSide: l.exitSide || null };
+    const tails = this.rt.tails.map((tail) => ({ ...tail, keys: [...tail.keys], blocks: [...tail.blocks] }));
+    const file = this._runtimeFile();
+    try {
+      fs.writeFileSync(file + '.tmp', JSON.stringify({ locos, tails, emergencyStop: this.emergencyStopActive }));
+      fs.renameSync(file + '.tmp', file);
+    } catch (e) {
+      this.log('error', `Nie zapisano stanu makiety: ${e.message}`);
+    }
   }
 
   _onDetector(d) {
@@ -297,7 +322,7 @@ class Engine extends EventEmitter {
       for (let bit = 0; bit < 8; bit++) {
         const key = `rbus:${module}:${bit + 1}`;
         const occ = !!((bytes[i] >> bit) & 1);
-        if (!occ && !this.rt.sensors[key]) continue;
+        if (!occ && !this.rt.sensors[key] && !this.sensorIndex[key]) continue;
         this._sensorObj(key, { label: `R-BUS moduł ${module} wej. ${bit + 1}`, bus: 'R-BUS' });
         this._sensor(key, occ);
       }
@@ -313,6 +338,7 @@ class Engine extends EventEmitter {
   _sensor(key, occ) {
     const s = this.rt.sensors[key];
     const prev = s.occupied;
+    s.occupancyKnown = true;
     s.occupied = occ;
     if (occ === prev) { this.emitState(); return; }
     s.t = Date.now();
@@ -448,6 +474,7 @@ class Engine extends EventEmitter {
     const now = Date.now();
     const v = this.speedCms(loco, lr.eff ?? lr.step);
     lr.pos = { cm: (v * (now - t)) / 1000, t: now, known: true };
+    this._recordTailEntry(lr, bid);
     this.log('info', `${loco.name} → ${block.name} (${src})`);
 
     this._learnDirection(lr, bid, from);
@@ -505,7 +532,7 @@ class Engine extends EventEmitter {
   }
 
   _schedTick() {
-    if (this.layout.settings.scheduleOn === false) return;
+    if (this.emergencyStopActive || this.layout.settings.scheduleOn === false) return;
     const now = Date.now();
     for (const sc of this.layout.schedules || []) {
       if (!sc.enabled || (sc.trigger || {}).type === 'manual' || !(sc.trigger || {}).type) continue;
@@ -520,6 +547,7 @@ class Engine extends EventEmitter {
   }
 
   startSchedule(id, who) {
+    this._checkEmergencyStop();
     const sc = this._sched(id);
     if (!sc) throw new Error('Nie ma takiego harmonogramu');
     if (!(sc.items || []).length) throw new Error('Harmonogram nie ma pozycji');
@@ -615,7 +643,7 @@ class Engine extends EventEmitter {
     let started = false;
     while (alive() && !started) {
       try { this.startTrain(tr.id); started = true; } catch (e) {
-        if (/już jedzie/.test(e.message)) { started = true; break; } // już jedzie – traktuj jak uruchomiony
+        if (this.rt.trains?.[tr.id]?.running) { started = true; break; }
         run.text = `Czeka: ${e.message}`;
         this.emitState();
         await sleep(3000);
@@ -663,17 +691,16 @@ class Engine extends EventEmitter {
     if (!sc.steps || !sc.steps.length) throw new Error('Scenariusz nie ma kroków');
     if (!this._loco(sc.loco)) throw new Error('Wybierz lokomotywę scenariusza');
     if (this.rt.scen?.[id]?.running) throw new Error(`Scenariusz „${sc.name}” już działa`);
-    for (const [oid, r] of Object.entries(this.rt.scen || {})) {
-      const o = this._scen(oid);
-      if (r.running && o && Number(o.loco) === Number(sc.loco) && oid !== id) throw new Error(`Ta lokomotywa wykonuje już scenariusz „${o.name}”`);
-    }
+    this._checkAutomationStart(sc.loco);
     this.rt.scen = this.rt.scen || {};
-    const run = { running: true, step: 0, text: 'start', loops: 0, token: Symbol('run') };
+    const run = { running: true, loco: Number(sc.loco), step: 0, text: 'start', loops: 0, token: Symbol('run') };
     this.rt.scen[id] = run;
     this.log('ok', `Scenariusz „${sc.name}” – start`);
     this._runScenario(id, JSON.parse(JSON.stringify(sc)), run).catch((e) => {
-      run.running = false;
+      if (!run.running) return;
+      this.stopScenario(id, true);
       run.error = e.message;
+      run.text = 'błąd';
       this.log('error', `Scenariusz „${sc.name}”: ${e.message}`);
       this.emitState();
     });
@@ -683,19 +710,18 @@ class Engine extends EventEmitter {
   stopScenario(id, halt) {
     const run = this.rt.scen && this.rt.scen[id];
     const sc = this._scen(id);
-    if (!run) return;
+    if (!run?.running) return;
     run.running = false;
     run.text = 'zatrzymany';
     run.token = null;
-    if (sc) {
-      const lr = this.rt.locos[Number(sc.loco)];
-      if (lr) {
-        lr.scenStop = null;
-        if (lr.stop && lr.stop.reason === 'scenario') { this._clearStopTimer(lr.address); lr.stop = null; }
-        if (halt && lr.step > 0) this._applySpeed(lr.address, 0, lr.fwd, 'auto');
-      }
-      this.log('info', `Scenariusz „${sc.name}” – zatrzymany`);
+    const lr = this.rt.locos[run.loco];
+    if (lr) {
+      lr.scenStop = null;
+      if (lr.stop && lr.stop.reason === 'scenario') { this._clearStopTimer(lr.address); lr.stop = null; }
+      if (halt && lr.step > 0) this._applySpeed(lr.address, 0, lr.fwd, 'auto');
     }
+    this._clearPulses(run);
+    this.log('info', `Scenariusz „${sc?.name || id}” – zatrzymany`);
     this.emitState();
   }
 
@@ -767,7 +793,7 @@ class Engine extends EventEmitter {
       case 'stopAt': {
         lr.scenStop = s.block;
         if (lr.block === s.block && lr.step > 0 && !(lr.stop && !lr.stop.done)) this._scheduleStop(addr, s.block, 'scenario');
-        await waitUntil(() => lr.block === s.block && lr.step === 0 && (lr.eff || 0) === 0, `Jedzie na „${bn(s.block)}” i tam stanie`);
+        if (!await waitUntil(() => lr.block === s.block && lr.step === 0 && (lr.eff || 0) === 0, `Jedzie na „${bn(s.block)}” i tam stanie`)) return;
         lr.scenStop = null;
         if (lr.stop && lr.stop.reason === 'scenario') lr.stop = null;
         return;
@@ -805,7 +831,8 @@ class Engine extends EventEmitter {
           return Date.now() >= run.until;
         }, `Jazda ${s.kmh} km/h ${fwd ? 'naprzód' : 'wstecz'} przez ${s.sec} s`);
         run.until = null;
-        this._applySpeed(addr, 0, lr.fwd, 'auto'); // zatrzymaj także gdy scenariusz przerwano w trakcie
+        if (!alive()) return;
+        this._applySpeed(addr, 0, lr.fwd, 'auto');
         await waitUntil(() => (lr.eff || 0) === 0, 'Hamowanie…');
         return;
       }
@@ -823,7 +850,7 @@ class Engine extends EventEmitter {
         run.text = `Funkcja F${n}`;
         if (s.mode === 'off') set(false);
         else if (s.mode === 'on') set(true);
-        else { set(true); await sleep((Number(s.sec) || 1.5) * 1000); set(false); }
+        else await this._pulse(run, set, (Number(s.sec) || 1.5) * 1000, sleep);
         return;
       }
       case 'signal': {
@@ -845,11 +872,7 @@ class Engine extends EventEmitter {
   _train(id) { return (this.layout.trains || []).find((t) => t.id === id); }
 
   _trainRunOf(addr) {
-    for (const [id, r] of Object.entries(this.rt.trains || {})) {
-      const tr = this._train(id);
-      if (r.running && tr && Number(tr.loco) === Number(addr)) return { id, run: r, tr };
-    }
-    return null;
+    return Object.values(this.rt.trains || {}).find((run) => run.running && run.loco === Number(addr));
   }
 
   _resvOwner(key) { return (this.rt.resv || {})[key] || null; }
@@ -866,6 +889,60 @@ class Engine extends EventEmitter {
 
   _blockKeys(bid) { return this.layout.tiles.filter((t) => t.block === bid).map((t) => Track.key(t.x, t.y)); }
 
+  _tailAt(key, exceptAddr) {
+    return this.rt.tails.find((tail) => tail.addr !== exceptAddr && tail.keys.has(key));
+  }
+
+  // Ochrona wjazdu pozostaje także po zakończeniu rezerwacji i po STOP.
+  _holdTail(lr, path, length, pending = false) {
+    const keys = new Set(path.map((p) => Track.key(p.x, p.y)));
+    const blocks = new Set([...keys].map((k) => this.tileIdx.get(k)?.block).filter((bid) => bid && bid !== lr.block));
+    if (!keys.size) return;
+    const backBlock = this.tileIdx.get(Track.key(path[0].x, path[0].y))?.block;
+    this.rt.tails.push({ addr: lr.address, keys, blocks, backBlock, fwd: lr.fwd, length, remaining: length, pending });
+    this._writeRuntime();
+  }
+
+  _recordTailEntry(lr, bid) {
+    for (const tail of this.rt.tails) {
+      if (tail.addr !== lr.address) continue;
+      if (tail.pending || (tail.fwd !== lr.fwd && tail.backBlock === bid)) {
+        // Po przerwaniu kursu lub powrocie na chroniony odcinek liczymy drogę od potwierdzonego wjazdu.
+        tail.pending = false;
+        tail.blocks.delete(bid);
+        if (lr.prevBlock && lr.prevBlock !== bid) tail.blocks.add(lr.prevBlock);
+        tail.backBlock = lr.prevBlock;
+        tail.fwd = lr.fwd;
+        tail.remaining = tail.length;
+        this._writeRuntime();
+      }
+    }
+    const run = this._trainRunOf(lr.address);
+    if (!run?.path || !run.departed) return;
+    const entry = run.path.findIndex((p, i) => i > run.pathIndex &&
+      this.tileIdx.get(Track.key(p.x, p.y))?.block === bid &&
+      this.tileIdx.get(Track.key(run.path[i - 1].x, run.path[i - 1].y))?.block !== bid);
+    if (entry < 0) return;
+    this._holdTail(lr, run.path.slice(run.pathIndex, entry + 1), run.length);
+    run.pathIndex = entry;
+  }
+
+  _advanceTails(lr, distance) {
+    const count = this.rt.tails.length;
+    this.rt.tails = this.rt.tails.filter((tail) => {
+      if (tail.addr !== lr.address || tail.pending) return true;
+      tail.remaining -= tail.fwd === lr.fwd ? distance : -distance;
+      return tail.remaining > 0 || [...tail.blocks].some((bid) => {
+        const key = this._block(bid)?.sensor || this.simSensors[bid];
+        return this.rt.blocks[bid]?.occupied || (key && !this.rt.sensors[key]?.occupancyKnown);
+      });
+    });
+    if (this.rt.tails.length !== count) {
+      this._writeRuntime();
+      this.emitState();
+    }
+  }
+
   startTrain(id) {
     const tr = this._train(id);
     if (!tr) throw new Error('Nie ma takiego pociągu');
@@ -873,18 +950,13 @@ class Engine extends EventEmitter {
     if (!stops.length) throw new Error(`Pociąg „${tr.name}” nie ma przystanków`);
     if (!this._loco(tr.loco)) throw new Error('Wybierz lokomotywę pociągu');
     if (this.rt.trains?.[id]?.running) throw new Error(`Pociąg „${tr.name}” już jedzie`);
-    const other = this._trainRunOf(tr.loco);
-    if (other) throw new Error(`Ta lokomotywa jeździ już jako „${other.tr.name}”`);
-    if (this._shuttleOf(Number(tr.loco))) throw new Error('Ta lokomotywa jeździ w wahadle – najpierw je zatrzymaj');
-    for (const [sid, r] of Object.entries(this.rt.scen || {})) {
-      const sc = this._scen(sid);
-      if (r.running && sc && Number(sc.loco) === Number(tr.loco)) throw new Error(`Ta lokomotywa wykonuje scenariusz „${sc.name}”`);
-    }
+    this._checkAutomationStart(tr.loco);
     this.rt.trains = this.rt.trains || {};
-    const run = { running: true, text: 'start', round: 0, stop: null, target: null, path: null, sigs: [], token: Symbol('train') };
+    const run = { running: true, loco: Number(tr.loco), text: 'start', round: 0, stop: null, target: null, path: null, sigs: [], token: Symbol('train') };
     this.rt.trains[id] = run;
     this.log('ok', `Pociąg „${tr.name}” – start`);
     this._runTrain(id, JSON.parse(JSON.stringify(tr)), run).catch((e) => {
+      if (!run.running) return;
       run.running = false;
       run.error = e.message;
       run.text = 'błąd';
@@ -908,15 +980,21 @@ class Engine extends EventEmitter {
   }
 
   _trainCleanup(id, run, halt) {
-    const tr = this._train(id);
-    const lr = tr && this.rt.locos[Number(tr.loco)];
+    const lr = this.rt.locos[run.loco];
     if (lr) {
+      const length = Number(this._block(lr.block)?.length) || 0;
+      const loco = this._loco(lr.address);
+      const braking = lr.eff > 0 ? this.brakeCm(loco, lr.eff) : (lr.leadExtra || 0) + this.frontCm(loco);
+      if (run.departed && run.path && (!lr.pos?.known || this._pos(lr) + braking >= length)) {
+        this._holdTail(lr, run.path.slice(run.pathIndex), run.length, true);
+      }
       lr.scenStop = null;
       delete lr.brakeMul;
       delete lr.leadExtra;
       if (lr.stop && lr.stop.reason === 'scenario') { this._clearStopTimer(lr.address); lr.stop = null; }
       if (halt && lr.step > 0) this._applySpeed(lr.address, 0, lr.fwd, 'auto');
     }
+    this._clearPulses(run);
     this._trainSignalsBack(run);
     this._releaseResv(id);
     run.path = null;
@@ -945,6 +1023,8 @@ class Engine extends EventEmitter {
       const k = Track.key(t.x, t.y);
       const owner = this._resvOwner(k);
       if (owner && owner !== trainId) { blockedBy.add(`pociąg „${this._train(owner)?.name || '?'}”`); return true; }
+      const tail = this._tailAt(k, lr.address);
+      if (tail) { blockedBy.add(`ogon składu „${this._locoName(tail.addr)}”`); return true; }
       if (routeTiles.has(k)) { blockedBy.add('ustawiona trasa'); return true; }
       if (t.block === from) return true; // nie zawracamy przez własny odcinek
       if (t.block && !targets.includes(t.block) && this._occupiedByOther(t.block, lr)) { blockedBy.add(`„${this._block(t.block)?.name}” zajęty`); return true; }
@@ -953,6 +1033,7 @@ class Engine extends EventEmitter {
     let best = null;
     for (const target of targets) {
       if (this._occupiedByOther(target, lr)) { blockedBy.add(`„${this._block(target)?.name}” zajęty`); continue; }
+      if (this._blockKeys(target).some((k) => this._tailAt(k, lr.address))) { blockedBy.add(`„${this._block(target)?.name}” chroniony przez ogon składu`); continue; }
       const towner = this._blockKeys(target).map((k) => this._resvOwner(k)).find((o) => o && o !== trainId);
       if (towner) { blockedBy.add(`pociąg „${this._train(towner)?.name || '?'}”`); continue; }
       for (const se of info.ends) {
@@ -1004,13 +1085,16 @@ class Engine extends EventEmitter {
       for (let k = ws.length - 1; k >= 0; k--) { if (ws[k].lit) break; leadDist += Number(ws[k].lengthCm) || 0; }
       if (!ws.length) wagonSide = '';
     }
-    let settled = false; // true tylko, gdy pociąg sam dojechał i stanął na odcinku – wtedy znamy jego położenie
+    run.length = trainLen || Number(loco.lengthCm) || 25;
     // okrążenie kończy się na ostatnim przystanku z zatrzymaniem (przejazdy się nie liczą)
     let endIdx = -1;
     stops.forEach((x, k) => { if (!x.via) endIdx = k; });
 
     // położenie i kierunek lokomotywy muszą być znane
-    await waitUntil(() => lr.block, `Gdzie stoi ${loco.name}? Kliknij odcinek na pulpicie i ustaw lokomotywę`);
+    await waitUntil(() => lr.block && !this._blockKeys(lr.block).some((k) => {
+      const owner = this._resvOwner(k);
+      return (owner && owner !== id) || this._tailAt(k, lr.address);
+    }), `Czeka na położenie lokomotywy ${loco.name} i wolny odcinek startowy`);
     if (!alive()) return;
     this._reserve(id, this._blockKeys(lr.block));
     // pierwszy cel: przystanek, na którym stoi → następny; inaczej pierwszy przystanek („dojazd”)
@@ -1048,24 +1132,17 @@ class Engine extends EventEmitter {
       const pathKeys = plan.path.map((p) => Track.key(p.x, p.y));
       const pathBlocks = new Set(plan.path.map((p) => this.tileIdx.get(Track.key(p.x, p.y))?.block).filter(Boolean));
       pathBlocks.add(plan.target);
+      const { sets, diverging } = Track.pathSettings(this.tileIdx, plan.path);
+      for (const x of sets) this._canSetTurnout(x.acc, x.state, id);
       this._reserve(id, [...pathKeys, ...this._blockKeys(plan.target)]);
       run.path = plan.path;
+      run.pathIndex = 0;
+      run.departed = false;
       run.target = plan.target;
       // 3) zwrotnice
-      const { sets, diverging } = Track.pathSettings(this.tileIdx, plan.path);
       const changes = sets.filter((x) => (this.rt.acc[x.acc] || 0) !== x.state);
-      // ochrona: skład dłuższy niż odcinek, na którym stoi → ogon może stać na zwrotnicy; jej przestawienie = zwarcie / wykolejenie
-      if (changes.length && trainLen > 0 && settled && lr.block && lr.pos && lr.pos.known && !(lr.step > 0)) {
-        const tail = trainLen - this._pos(lr) - (lr.leadExtra || 0);
-        if (tail > 2) {
-          this._applySpeed(addr, 0, lr.fwd, 'auto');
-          throw new Error(`skład (${trainLen} cm) jest dłuższy niż odcinek „${bn(lr.block)}” – ogon (ok. ${Math.round(tail)} cm) stoi poza nim, prawdopodobnie na zwrotnicy. Nie przestawiam zwrotnic (groźba zwarcia). Ustaw je ręcznie albo użyj dłuższego odcinka i uruchom pociąg ponownie`);
-        }
-      }
       run.text = changes.length ? `Przestawiam zwrotnice (${changes.length})` : 'Droga ustawiona';
-      this._routeSetting = true;
-      for (const x of sets) this.setAcc(x.acc, x.state);
-      this._routeSetting = false;
+      this._setRouteTurnouts(sets, id);
       this.emitState();
       const accMs = (Number(this.layout.settings.accPulseMs) || 200) + (Number(this.layout.settings.accGapMs) || 80);
       if (!(lr.step > 0)) await sleep(changes.length ? changes.length * accMs * 2 + 400 : 100);
@@ -1085,8 +1162,6 @@ class Engine extends EventEmitter {
       }
       // semafory z poprzedniego odcinka drogi (przejazd bez zatrzymania), już za pociągiem → STOP
       this._trainSignalsBack({ sigs: oldSigs.filter((x) => !run.sigs.includes(x)) });
-      // rezerwację drogi za pociągiem zwolnij dopiero, gdy ogon minie zwrotnice
-      if (run.behind) { this._releaseBehind(id, run, run.behind.keys, run.behind.block, loco); run.behind = null; }
       // 5) jazda
       const fwd = plan.reverse ? !lr.fwd : lr.fwd;
       // wagony przed lokomotywą w tym kierunku jazdy → czoło składu wystaje przed lokomotywę o ich długość
@@ -1110,18 +1185,13 @@ class Engine extends EventEmitter {
           if (this.brakeCm(loco, sp) + tmg + 2 > tlen) this.log('error', `Pociąg „${tr.name}”: „${bn(plan.target)}” (${tlen} cm) jest za krótki nawet przy najmniejszej prędkości – lokomotywa może wyjechać poza odcinek`);
         }
       }
-      settled = false;
+      run.departed = true;
       this._applySpeed(addr, driveStep, fwd, 'auto');
       let wrong = null;
       let left = plan.target !== fromBlock;
       await waitUntil(() => {
         if (lr.block !== fromBlock) left = true;
         if (lr.block && !pathBlocks.has(lr.block) && lr.block !== fromBlock) { wrong = lr.block; return true; }
-        // po wyjeździe z odcinka startowego zwolnij go dla innych
-        if (lr.block !== fromBlock && this._resvOwner(this._blockKeys(fromBlock)[0]) === id && !this.rt.blocks[fromBlock]?.occupied) {
-          const keep = new Set([...pathKeys, ...this._blockKeys(plan.target)]);
-          for (const k of this._blockKeys(fromBlock)) if (!keep.has(k)) delete this.rt.resv[k];
-        }
         if (st.via) return left && lr.block === plan.target;
         return left && lr.block === plan.target && lr.step === 0 && (lr.eff || 0) === 0;
       }, `Jedzie: ${bn(fromBlock)} → ${bn(plan.target)}${st.via ? ' (przejazd)' : ''}`);
@@ -1131,13 +1201,15 @@ class Engine extends EventEmitter {
         throw new Error(`wjechał na „${bn(wrong)}”, którego nie ma na drodze – sprawdź zwrotnice i ustawienie „Odwróć”`);
       }
       const stIdx = stops.indexOf(st);
+      // Rezerwacje drogi i ochrona ogona są niezależne, również po zakończeniu kursu.
+      if (run.pathIndex < plan.path.length - 1) this._recordTailEntry(lr, plan.target);
+      this._releaseResv(id, new Set(this._blockKeys(plan.target)));
+      run.path = null;
       if (st.via) {
         // przejazd przez odcinek: bez zatrzymania, od razu szukamy dalszej drogi
         if (endIdx < 0 && stIdx === stops.length - 1) run.round++;
         this.log('info', `Pociąg „${tr.name}”: przejazd przez „${bn(plan.target)}”`);
         this._trainActions(st, 'arrive', addr, run, sleep, alive);
-        const tk = new Set(this._blockKeys(plan.target));
-        run.behind = { keys: pathKeys.filter((k) => !tk.has(k)), block: lr.prevBlock };
         if (endIdx < 0 && rounds && run.round >= rounds && stIdx === stops.length - 1) {
           lr.scenStop = plan.target;
           this._scheduleStop(addr, plan.target, 'scenario');
@@ -1148,13 +1220,9 @@ class Engine extends EventEmitter {
         continue;
       }
       lr.scenStop = null;
-      settled = true;
       if (lr.stop && lr.stop.reason === 'scenario') lr.stop = null;
-      // 6) na przystanku: semafory z powrotem na STOP, zostaw tylko rezerwację peronu
+      // 6) na przystanku: semafory z powrotem na STOP
       this._trainSignalsBack(run);
-      this._releaseResv(id, new Set(this._blockKeys(plan.target)));
-      run.path = null;
-      run.behind = null;
       if (stIdx === endIdx) run.round++;
       this.log('ok', `Pociąg „${tr.name}”: przystanek „${bn(plan.target)}”${rounds ? ` (okrążenie ${run.round}/${rounds})` : ''}`);
       await this._trainActions(st, 'arrive', addr, run, sleep, alive);
@@ -1177,26 +1245,6 @@ class Engine extends EventEmitter {
     }
   }
 
-  // Zwolnij drogę za pociągiem: gdy poprzedni odcinek przestanie być zajęty i minie czas przejazdu długości pociągu
-  _releaseBehind(id, run, keys, prevBlock, loco) {
-    const tok = run.token;
-    const v = Math.max(5, this.speedCms(loco, this.rt.locos[loco.address]?.eff || 1));
-    const delay = ((Number(loco.lengthCm) || 25) / v) * 1000 + 2000;
-    const tick = () => {
-      if (!run.running || run.token !== tok) return;
-      if (prevBlock && this.rt.blocks[prevBlock]?.occupied) { setTimeout(tick, 500); return; }
-      setTimeout(() => {
-        if (!run.running || run.token !== tok) return;
-        const cur = new Set((run.path || []).map((p) => Track.key(p.x, p.y)));
-        const here = this.rt.locos[loco.address]?.block;
-        const keepB = new Set(here ? this._blockKeys(here) : []);
-        for (const k of keys) if (this.rt.resv[k] === id && !cur.has(k) && !keepB.has(k)) delete this.rt.resv[k];
-        this.emitState();
-      }, delay);
-    };
-    tick();
-  }
-
   async _trainActions(st, when, addr, run, sleep, alive) {
     const lr = this.rt.locos[addr];
     for (const a of st.actions || []) {
@@ -1208,9 +1256,22 @@ class Engine extends EventEmitter {
       this.emitState();
       if (a.mode === 'on') set(true);
       else if (a.mode === 'off') set(false);
-      else { set(true); await sleep((Number(a.sec) || 1.5) * 1000); set(false); }
+      else await this._pulse(run, set, (Number(a.sec) || 1.5) * 1000, sleep);
       await sleep(200);
     }
+  }
+
+  async _pulse(run, set, ms, sleep) {
+    const end = () => set(false);
+    (run.pulses ||= new Set()).add(end);
+    set(true);
+    await sleep(ms);
+    if (run.pulses.delete(end)) end();
+  }
+
+  _clearPulses(run) {
+    for (const end of run.pulses || []) end();
+    run.pulses?.clear();
   }
 
   // ---------- kierunek jazdy na planie ----------
@@ -1356,15 +1417,44 @@ class Engine extends EventEmitter {
     return !(here.length === 1 && here[0] === lr);
   }
 
-  // Lokomotywa prowadzona przez automatykę (scenariusz albo wahadło)?
-  _automated(addr) {
-    if (this._shuttleOf(addr)) return true;
-    if (this._trainRunOf(addr)) return true;
-    for (const [id, r] of Object.entries(this.rt.scen || {})) {
-      const sc = this._scen(id);
-      if (r.running && sc && Number(sc.loco) === Number(addr)) return true;
+  *_runningAutomations() {
+    for (const [kind, runs, configs, stop] of [
+      ['pociąg', this.rt.trains, 'trains', this.stopTrain],
+      ['scenariusz', this.rt.scen, 'scenarios', this.stopScenario],
+      ['wahadło', this.rt.shuttles, 'automations', this.stopShuttle],
+    ]) {
+      for (const [id, run] of Object.entries(runs || {})) {
+        if (run.running) yield { id, addr: run.loco, label: `${kind} „${this.layout[configs].find((c) => c.id === id)?.name || id}”`, configs, stop };
+      }
     }
-    return false;
+    if (this.rt.calib) yield { addr: this.rt.calib.loco, label: 'kalibracja' };
+  }
+
+  _automationOf(addr) {
+    for (const owner of this._runningAutomations()) if (owner.addr === Number(addr)) return owner;
+    return null;
+  }
+
+  _checkAutomationStart(addr) {
+    this._checkEmergencyStop();
+    const owner = this._automationOf(addr);
+    if (owner) throw new Error(`Tą lokomotywą steruje już ${owner.label}`);
+  }
+
+  _stopLocoAutomation(addr, halt) {
+    const owner = this._automationOf(addr);
+    if (owner?.stop) owner.stop.call(this, owner.id, halt);
+    else if (owner) this.stopCalib(halt);
+  }
+
+  _stopChangedAutomations(layout) {
+    for (const owner of this._runningAutomations()) {
+      const hasLoco = (layout.locos || []).some((l) => Number(l.address) === owner.addr);
+      if (owner.stop) {
+        const cfg = (layout[owner.configs] || []).find((c) => c.id === owner.id);
+        if (!hasLoco || Number(cfg?.loco) !== owner.addr) owner.stop.call(this, owner.id, true);
+      } else if (!hasLoco) this.stopCalib(true);
+    }
   }
 
   _blockGuard(lr, loco) {
@@ -1372,7 +1462,7 @@ class Engine extends EventEmitter {
     if (this.layout.settings.deadEndGuard === true) { // domyślnie wyłączone
       const tw = this._towards(lr);
       // tylko gdy położenie na odcinku jest znane z prawdziwego wjazdu (nie po ręcznym ustawieniu / restarcie)
-      const auto = lr.block && tw && lr.pos && lr.pos.known && (lr.step > 0 || (lr.stop && lr.stop.reason === 'deadend')) && this._automated(lr.address);
+      const auto = lr.block && tw && lr.pos && lr.pos.known && (lr.step > 0 || (lr.stop && lr.stop.reason === 'deadend')) && this._automationOf(lr.address);
       const accState = (t) => [this.rt.acc[t.acc] || 0, t.acc2 ? this.rt.acc[t.acc2] || 0 : 0];
       const dead = auto && Track.traceExit(this.layout.tiles, this.tileIdx, lr.block, tw, accState).deadEnd;
       const st0 = lr.stop;
@@ -1414,7 +1504,14 @@ class Engine extends EventEmitter {
       if (lr.eff === undefined) lr.eff = lr.step;
       if (lr.eff < lr.step) lr.eff = Math.min(lr.step, lr.eff + this._rampRate(loco, loco.cv3) * dt);
       else if (lr.eff > lr.step) lr.eff = Math.max(lr.step, lr.eff - this._rampRate(loco, loco.cv4) * dt);
-      if (lr.block && lr.pos && lr.eff > 0) lr.pos.cm += this.speedCms(loco, lr.eff) * dt;
+      let distance = 0;
+      if (lr.block && lr.pos && lr.eff > 0) {
+        const traveled = this.speedCms(loco, lr.eff) * dt;
+        const length = Number(this._block(lr.block)?.length) || 0;
+        if (lr.pos.known) distance = Math.min(traveled, Math.max(0, length - lr.pos.cm));
+        lr.pos.cm += traveled;
+      }
+      if (this.rt.tails.length) this._advanceTails(lr, distance);
       this._simMove(lr, loco);
       this._blockGuard(lr, loco);
       // ciągłe sprawdzanie, czy już czas hamować
@@ -1461,13 +1558,22 @@ class Engine extends EventEmitter {
   }
 
   // ======================= jazda =======================
-  drive(addr, step, fwd) { this._applySpeed(addr, step, fwd, 'manual'); }
+  drive(addr, step, fwd) {
+    if (step > 0) this._checkAutomationStart(addr);
+    else {
+      this._stopLocoAutomation(addr, false);
+      const lr = this.rt.locos[addr];
+      if (lr) this._clearLocoResume(lr);
+    }
+    this._applySpeed(addr, step, fwd, 'manual');
+  }
 
   _applySpeed(addr, step, fwd, src) {
     const lr = this.rt.locos[addr];
     const loco = this._loco(addr);
     if (!lr || !loco) return;
     step = Math.max(0, Math.min(this.maxStep(loco), Math.round(step || 0)));
+    if (this.emergencyStopActive && step > 0) return;
     // ograniczenie prędkości z obrazu semafora (np. Hp2) na odcinku, na którym stoi lokomotywa
     const capStep = this._limitStep(lr, loco);
     if (capStep !== null && step > capStep) {
@@ -1502,13 +1608,6 @@ class Engine extends EventEmitter {
         this._scheduleStop(addr, lr.block, 'signal');
       }
       if (dirChanged) this._recheckLimit(addr);
-      if (step === 0) {
-        const sh = this._shuttleOf(addr);
-        if (sh && src === 'manual' && !(lr.stop && lr.stop.reason === 'shuttle')) {
-          // ręczne zatrzymanie przerywa wahadło
-          this.stopShuttle(sh.cfg.id, false);
-        }
-      }
     }
     this.emitState();
   }
@@ -1665,9 +1764,13 @@ class Engine extends EventEmitter {
       const via = [...new Set(alt.map((p) => this.tileIdx.get(Track.key(p.x, p.y))?.block).filter((b) => b && b !== fromBlock && b !== r.toBlock))].map((b) => `„${this._block(b)?.name}”`).join(', ');
       this.log('warn', `Trasa „${r.name}”: ${names} zajęty – objazd${via ? ' przez ' + via : ''}`);
     }
-    const held = path.map((p) => this._resvOwner(Track.key(p.x, p.y))).find(Boolean);
+    const keys = path.map((p) => Track.key(p.x, p.y));
+    const tail = keys.map((k) => this._tailAt(k)).find(Boolean);
+    if (tail) throw new Error(`Drogę trasy „${r.name}” chroni ogon składu „${this._locoName(tail.addr)}”`);
+    const held = keys.map((k) => this._resvOwner(k)).find(Boolean);
     if (held) throw new Error(`Droga trasy „${r.name}” jest zarezerwowana przez pociąg „${this._train(held)?.name || '?'}”`);
     const { sets, diverging } = Track.pathSettings(this.tileIdx, path);
+    for (const x of sets) this._canSetTurnout(x.acc, x.state);
     // konflikt z inną ustawioną trasą (ta sama zwrotnica w innym położeniu)
     for (const [oid, o] of Object.entries(this.rt.routes || {})) {
       if (oid === id || !o) continue;
@@ -1689,9 +1792,7 @@ class Engine extends EventEmitter {
       if (onOld && !sigOnPath.includes(sigId)) sigId = sigOnPath[0] || null;
     }
     this.rt.routes[id] = { active: true, setAt: Date.now(), diverging, detour, path, signal: sigId };
-    this._routeSetting = true;
-    for (const s of sets) this.setAcc(s.acc, s.state); // zawsze wysyłamy – makieta mogła być przestawiona ręcznie
-    this._routeSetting = false;
+    this._setRouteTurnouts(sets);
     const sig = sigId && this.layout.accessories.find((a) => a.id === sigId);
     if (sig) {
       if (this._hasAspects(sig)) {
@@ -1746,10 +1847,32 @@ class Engine extends EventEmitter {
     this.emitState();
   }
 
-  setAcc(id, state) {
+  _canSetTurnout(id, state, trainId) {
+    for (const t of this.layout.tiles) {
+      if (t.acc !== id && t.acc2 !== id) continue;
+      const key = Track.key(t.x, t.y);
+      const tail = this._tailAt(key);
+      const owner = this._resvOwner(key);
+      if (tail || (owner && owner !== trainId)) {
+        if (this.rt.acc[id] === state) return false; // wystarczy zachować położenie, bez wysyłania impulsu
+        const reason = tail ? `ogon składu „${this._locoName(tail.addr)}”` : `pociąg „${this._train(owner)?.name || owner}”`;
+        throw new Error(`Zwrotnicę chroni ${reason}`);
+      }
+    }
+    return true;
+  }
+
+  _setRouteTurnouts(sets, trainId) {
+    this._routeSetting = true;
+    try { for (const s of sets) this.setAcc(s.acc, s.state, trainId); }
+    finally { this._routeSetting = false; }
+  }
+
+  setAcc(id, state, trainId) {
     const a = this.layout.accessories.find((x) => x.id === id);
     if (!a) throw new Error('Nie ma takiego akcesorium');
     state = state ? 1 : 0;
+    if (a.type === 'turnout' && !this._canSetTurnout(id, state, trainId)) return;
     this.rt.acc[id] = state;
     if (a.type === 'turnout') this._routeAccChanged(id, state);
     if (a.type === 'signal') this._sendSignalState(a, state);
@@ -1794,7 +1917,7 @@ class Engine extends EventEmitter {
   _shuttleOf(addr) {
     for (const cfg of this.layout.automations) {
       const r = this.rt.shuttles[cfg.id];
-      if (r && r.running && Number(cfg.loco) === Number(addr)) return { cfg, rt: r };
+      if (r && r.running && r.loco === Number(addr)) return { cfg, rt: r };
     }
     return null;
   }
@@ -1805,15 +1928,14 @@ class Engine extends EventEmitter {
     const addr = Number(cfg.loco);
     const lr = this.rt.locos[addr];
     if (!lr) throw new Error('Wybierz lokomotywę');
+    this._checkAutomationStart(addr);
     if (!cfg.blockA || !cfg.blockB) throw new Error('Wybierz odcinki A i B');
     if (lr.block !== cfg.blockA && lr.block !== cfg.blockB) {
       throw new Error(`Lokomotywa musi stać na odcinku A albo B (teraz: ${this._block(lr.block)?.name || 'nieznane położenie'}). Ustaw ją na pulpicie.`);
     }
-    const other = this._shuttleOf(addr);
-    if (other) this.stopShuttle(other.cfg.id, false);
     this._clearTimers(addr);
     lr.stop = null;
-    this.rt.shuttles[id] = { running: true, from: lr.block, departAt: null };
+    this.rt.shuttles[id] = { running: true, loco: addr, from: lr.block, departAt: null };
     const toB = lr.block === cfg.blockA;
     const fwd = toB ? cfg.dirToB !== false : cfg.dirToB === false;
     this._applySpeed(addr, Number(cfg.step) || 40, fwd, 'auto');
@@ -1823,16 +1945,16 @@ class Engine extends EventEmitter {
   stopShuttle(id, halt = true) {
     const cfg = this.layout.automations.find((a) => a.id === id);
     const r = this.rt.shuttles[id];
-    if (!cfg || !r) return;
+    if (!r?.running) return;
     r.running = false;
-    const addr = Number(cfg.loco);
+    const addr = r.loco;
     this._clearTimers(addr);
     const lr = this.rt.locos[addr];
     if (lr) {
       if (lr.stop && lr.stop.reason === 'shuttle') lr.stop = null;
       if (halt && lr.step > 0) this._applySpeed(addr, 0, lr.fwd, 'auto');
     }
-    this.log('info', `Stop: ${cfg.name}`);
+    this.log('info', `Stop: ${cfg?.name || id}`);
     this.emitState();
   }
 
@@ -1842,6 +1964,8 @@ class Engine extends EventEmitter {
     const lo = this._loco(addr);
     const b = this._block(block);
     if (!lo || !b) throw new Error('Wybierz lokomotywę i odcinek pomiarowy');
+    this._checkAutomationStart(addr);
+    if (this.rt.calib) throw new Error('Kalibracja już trwa');
     if (mode !== 'brake' && !(Number(b.length) > 0)) throw new Error('Podaj długość odcinka pomiarowego');
     const st = Math.max(1, Math.min(this.maxStep(lo), Number(step) || Math.round(this.maxStep(lo) / 3)));
     this.rt.calib = { loco: addr, block, step: st, mode: mode || 'speed', phase: 'wait', results: [] };
@@ -1956,37 +2080,68 @@ class Engine extends EventEmitter {
   }
 
   // ======================= polecenia z interfejsu =======================
+  _checkEmergencyStop() {
+    if (this.emergencyStopActive) throw new Error('Zatrzymanie awaryjne. Wznów zasilanie toru, aby jechać.');
+  }
+
+  _setScheduleOn(on) {
+    if (on) this._checkEmergencyStop();
+    if (on === (this.layout.settings.scheduleOn !== false)) return;
+    this.layout.settings.scheduleOn = on;
+    this.layout._rev++;
+    this.store.save(this.layout);
+    this.emit('layout', { rev: this.layout._rev });
+    this.log('info', `Harmonogram ${on ? 'włączony' : 'wstrzymany'}`);
+    this.emitState();
+  }
+
+  _clearLocoResume(lr) {
+    this._clearTimers(lr.address);
+    lr.stop = null;
+    lr.scenStop = null;
+    lr.limit = null;
+  }
+
+  _emergencyStop(send) {
+    this.emergencyStopActive = true;
+    this.resumeRequested = false;
+    if (send) this.z21.emergencyStop();
+    for (const id of Object.keys(this.rt.sched || {})) this.stopSchedule(id, false);
+    for (const owner of this._runningAutomations()) {
+      if (owner.stop) owner.stop.call(this, owner.id, false);
+      else this.stopCalib(false);
+    }
+    for (const lr of Object.values(this.rt.locos)) {
+      this._clearLocoResume(lr);
+      if (lr.step > 0) lr.lastMoveAt = Date.now();
+      if (lr.pos) lr.pos = { ...lr.pos, cm: this._pos(lr), t: Date.now(), v: 0 };
+      lr.step = 0;
+      lr.eff = 0;
+    }
+    this.log('warn', 'Zatrzymanie awaryjne');
+    this._writeRuntime();
+    this._setScheduleOn(false);
+    this.emitState();
+  }
+
   async command(c) {
     const addr = Number(c.addr);
     switch (c.cmd) {
-      case 'power': this.z21.setPower(!!c.on); return {};
-      case 'estop':
-        this.z21.emergencyStop();
-        for (const id of Object.keys(this.rt.shuttles)) this.stopShuttle(id, false);
-        for (const id of Object.keys(this.rt.sched || {})) this.stopSchedule(id, false);
-        for (const id of Object.keys(this.rt.scen || {})) this.stopScenario(id, false);
-        for (const id of Object.keys(this.rt.trains || {})) this.stopTrain(id, false);
-        if ((this.layout.schedules || []).some((s) => s.enabled && s.trigger && s.trigger.type !== 'manual') && this.layout.settings.scheduleOn !== false) {
-          this.layout.settings.scheduleOn = false;
-          this.store.save(this.layout);
-          this.emit('patch', { kind: 'settings', id: null, field: 'scheduleOn', value: false });
-          this.log('warn', 'Harmonogram wstrzymany po STOP – włącz go ponownie w oknie Harmonogram');
-        }
-        for (const lr of Object.values(this.rt.locos)) {
-          this._clearTimers(lr.address);
-          if (lr.step > 0) lr.lastMoveAt = Date.now();
-          lr.step = 0;
-          lr.pos = { cm: this._pos(lr), t: Date.now(), v: 0 };
-          lr.eff = 0;
-          if (lr.stop) lr.stop.done = true;
-        }
-        this.rt.calib = null;
-        this.emitState();
+      case 'power':
+        this.resumeRequested = this.emergencyStopActive && !!c.on;
+        this.z21.setPower(!!c.on);
         return {};
+      case 'estop': this._emergencyStop(true); return {};
       case 'drive': this.drive(addr, Number(c.step), !!c.fwd); return {};
       case 'loco_estop': {
         const lr = this.rt.locos[addr];
-        if (lr) { this.z21.locoEmergencyStop(addr, lr.fwd, this._loco(addr).steps); lr.eff = 0; this._applySpeed(addr, 0, lr.fwd, 'manual'); }
+        if (lr) {
+          this.z21.locoEmergencyStop(addr, lr.fwd, this._loco(addr).steps);
+          this._stopLocoAutomation(addr, false);
+          this._clearLocoResume(lr);
+          lr.eff = 0;
+          this._applySpeed(addr, 0, lr.fwd, 'manual');
+        }
         return {};
       }
       case 'fn': {
@@ -2003,13 +2158,20 @@ class Engine extends EventEmitter {
       case 'scen_start': this.startScenario(c.id); return {};
       case 'sched_start': this.startSchedule(c.id, 'ręcznie'); return {};
       case 'sched_stop': this.stopSchedule(c.id, true); return {};
-      case 'sched_master': this.layout.settings.scheduleOn = !!c.on; this.store.save(this.layout); this.emit('patch', { kind: 'settings', id: null, field: 'scheduleOn', value: !!c.on }); this.log('info', `Harmonogram ${c.on ? 'włączony' : 'wstrzymany'}`); this.emitState(); return {};
+      case 'sched_master': this._setScheduleOn(!!c.on); return {};
       case 'scen_stop': this.stopScenario(c.id, c.halt !== false); return {};
       case 'train_start': this.startTrain(c.id); return {};
       case 'train_stop': this.stopTrain(c.id, c.halt !== false); return {};
       case 'route_release': this.releaseRoute(c.id, 'ręcznie'); return {};
       case 'set_orient': this.setOrient(addr, c.block, c.towards === 'A' ? 'A' : 'B'); return {};
-      case 'acc_raw': this.z21.setTurnout(Number(c.address), Number(c.out) ? 1 : 0); return {};
+      case 'acc_raw': {
+        const address = Number(c.address);
+        for (const a of this.layout.accessories) {
+          if (a.type === 'turnout' && Number(a.address) === address) this._canSetTurnout(a.id);
+        }
+        this.z21.setTurnout(address, Number(c.out) ? 1 : 0);
+        return {};
+      }
       case 'block_stop': this.setBlockStop(c.block, !!c.stop); return {};
       case 'set_loco_block': {
         const lr = this.rt.locos[addr];
@@ -2089,7 +2251,7 @@ class Engine extends EventEmitter {
     const s = this.layout.settings;
     return {
       t: now,
-      conn: { mode: s.mode, host: s.host, online: this.z21.online, info: this.z21.info, track: this.z21.track, sys: this.z21.sys, detMsgs: this.detMsgs, lastDetAt: this.lastDetAt },
+      conn: { mode: s.mode, host: s.host, online: this.z21.online, info: this.z21.info, track: { ...this.z21.track, estop: this.emergencyStopActive }, sys: this.z21.sys, detMsgs: this.detMsgs, lastDetAt: this.lastDetAt },
       missingSensors: this._missingSensors(),
       blockAxis: Object.fromEntries(Object.entries(this.ends || {}).map(([k, v]) => [k, v.axis])),
       blocks: this.rt.blocks,
