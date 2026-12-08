@@ -293,6 +293,12 @@ class Engine extends EventEmitter {
     }
   }
 
+  shutdown() {
+    this._writeRuntime();
+    this.z21.disconnect();
+    this.fake?.close();
+  }
+
   _onDetector(d) {
     this.detMsgs++;
     this.lastDetAt = Date.now();

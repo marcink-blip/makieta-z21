@@ -27,7 +27,7 @@ Zamiast dwukliku możesz też w Terminalu: `cd ~/makieta-z21 && node server/inde
 ## Aktualizacje
 
 - przy każdym starcie przez „Start Makieta.command” aplikacja pobiera najnowszą wersję sama,
-- w trakcie pracy: zakładka **Centralka → Aktualizacja aplikacji → Aktualizuj teraz** (serwer uruchomi się ponownie sam),
+- w trakcie pracy wybierz **Centralka → Aktualizacja aplikacji → Aktualizuj teraz**. Serwer uruchomi się ponownie, także po starcie przez `node server/index.js`. Strona odświeży się po wznowieniu połączenia,
 - folder `data` nie jest częścią repozytorium, więc aktualizacja nigdy nie nadpisze Twojego projektu.
 
 ## Pierwsze kroki
