@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = Render.esc;
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const COLORS = ['#4e9af1', '#f1a14e', '#5cc98a', '#c77dde', '#e8d35a', '#5ad1d1', '#ef6f8a', '#9aa5ff', '#a3d977', '#f08c5a'];
-const APP_VERSION = '0.10.1'; // musi się zgadzać z VERSION w server/index.js
+const APP_VERSION = '0.10.2'; // musi się zgadzać z VERSION w server/index.js
 const KMH = 3.132; // cm/s na makiecie HO (1:87) -> km/h w skali
 
 function lsGet(k) { try { return localStorage.getItem('mk_' + k); } catch (_) { return null; } }
@@ -2133,14 +2133,14 @@ function removeBackground(canvas) {
 function updHTML() {
   const u = S.upd;
   if (!u) return `<button class="btn" data-act="upd-check">${ic('refresh')}Sprawdź aktualizacje</button>`;
-  if (u.busy) return '<span class="muted">Sprawdzam…</span>';
+  if (u.busy) return `<span class="muted">${esc(u.busy === true ? 'Sprawdzam…' : u.busy)}</span>`;
   if (u.error) return `<div class="note warn">${esc(u.error)}</div><div class="row"><button class="btn" data-act="upd-check">${ic('refresh')}Spróbuj ponownie</button></div>`;
   if (!u.git) return `<p class="muted">${esc(u.message)}</p>`;
   if (!u.behind) return `<p>Masz najnowszą wersję.</p><button class="btn sm" data-act="upd-check">${ic('refresh')}Sprawdź ponownie</button>`;
   return `<p><b>Dostępna aktualizacja (${u.behind} ${u.behind === 1 ? 'zmiana' : 'zmian'}):</b></p>
     <ul>${u.changes.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
     <div class="row"><button class="btn pri" data-act="upd-run">${ic('download')}Aktualizuj teraz</button></div>
-    ${u.launcher ? '<p class="hint">Serwer uruchomi się ponownie sam, strona odświeży się po kilku sekundach.</p>' : '<p class="hint">Po aktualizacji zatrzymaj serwer (Ctrl+C) i uruchom go ponownie – albo uruchamiaj aplikację plikiem „Start Makieta.command”, wtedy restart jest automatyczny.</p>'}`;
+    ${(u.restart ?? u.launcher) ? '<p class="hint">Serwer uruchomi się ponownie, a strona odświeży się po wznowieniu połączenia.</p>' : '<p class="hint">Po tej aktualizacji uruchom serwer ponownie, aby włączyć automatyczny restart.</p>'}`;
 }
 function drawUpd() { const b = document.getElementById('updBox'); if (b) b.innerHTML = updHTML(); }
 async function checkUpdates(silent) {
@@ -2172,13 +2172,18 @@ function backupsHTML() {
 }
 
 async function runUpdate() {
-  S.upd = { busy: true };
+  S.upd = { busy: 'Pobieram aktualizację…' };
   drawUpd();
   try {
+    await saveNow();
+    if (S.dirty) throw new Error('Zapisz zmiany w projekcie przed aktualizacją.');
     const r = await api('/api/update', {});
     if (r.restart) {
-      toast('Zaktualizowano – serwer uruchamia się ponownie…', 'ok');
-      setTimeout(() => location.reload(), 6000);
+      S.upd = { busy: 'Serwer uruchamia się ponownie…' };
+      drawUpd();
+      await waitForRestart(r.instance);
+      location.reload();
+      return;
     } else {
       toast('Zaktualizowano. Uruchom serwer ponownie (Ctrl+C, potem node server/index.js).', 'ok');
     }
@@ -2187,4 +2192,21 @@ async function runUpdate() {
     S.upd = { error: e.message };
   }
   drawUpd();
+}
+
+async function waitForRestart(previous) {
+  const until = Date.now() + 30000;
+  while (Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 1500);
+    try {
+      const response = await fetch('/api/version', { cache: 'no-store', signal: controller.signal });
+      if (!response.ok) continue;
+      const { instance } = await response.json();
+      if (instance && instance !== previous) return;
+    } catch (_) { /* serwer wyłącza się na czas restartu */ }
+    finally { clearTimeout(timeout); }
+  }
+  throw new Error('Serwer nie odpowiedział po aktualizacji. Sprawdź komunikat w Terminalu.');
 }

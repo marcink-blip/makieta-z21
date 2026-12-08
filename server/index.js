@@ -2,20 +2,31 @@
 // Serwer aplikacji: HTTP (interfejs w przeglądarce) + API + zdarzenia na żywo (SSE).
 // Uruchomienie:  node server/index.js   →  http://localhost:8080
 
+const { RESTART_CODE, supervise } = require('./restart');
+// Skrypt uruchomiony przed aktualizacją nadal sam obsługuje kod 75.
+if (process.env.MAKIETA_LAUNCHER !== '1' && process.env.MAKIETA_SERVER_CHILD !== '1') {
+  supervise(__filename);
+  return;
+}
+
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { randomUUID } = require('crypto');
 const store = require('./store');
 const { Engine } = require('./engine');
 
 const PORT = process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 8080;
-const VERSION = '0.10.1'; // musi się zgadzać z APP_VERSION w public/app.js
+const VERSION = '0.10.2'; // musi się zgadzać z APP_VERSION w public/app.js
+const INSTANCE = randomUUID();
 const ROOT = path.join(__dirname, '..');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon' };
 
 const engine = new Engine(store);
 const { execFile } = require('child_process');
+let updating = false;
+let shuttingDown = false;
 
 // ---------- aktualizacje z GitHuba (git) ----------
 function git(args) {
@@ -24,21 +35,26 @@ function git(args) {
   });
 }
 async function updateCheck() {
+  if (updating) return { git: true, version: VERSION, error: 'Aktualizacja jest już w toku.' };
   const inRepo = await git(['rev-parse', '--is-inside-work-tree']);
   if (!inRepo.ok) return { git: false, version: VERSION, message: 'Aplikacja nie jest pobrana przez git – aktualizacje ręczne.' };
   const f = await git(['fetch', '--quiet', 'origin']);
   if (!f.ok) return { git: true, version: VERSION, error: 'Nie można połączyć się z GitHubem: ' + f.out };
   const behind = await git(['rev-list', '--count', 'HEAD..@{u}']);
   const log = await git(['log', '--format=%s', 'HEAD..@{u}', '-n', '20']);
-  return { git: true, version: VERSION, behind: Number(behind.out) || 0, changes: log.ok && log.out ? log.out.split('\n') : [], launcher: process.env.MAKIETA_LAUNCHER === '1' };
+  return { git: true, version: VERSION, behind: Number(behind.out) || 0, changes: log.ok && log.out ? log.out.split('\n') : [],
+    launcher: process.env.MAKIETA_LAUNCHER === '1', restart: true };
 }
 async function updateRun(res) {
+  if (updating) return json(res, 409, { error: 'Aktualizacja jest już w toku.' });
+  updating = true;
   const pull = await git(['pull', '--ff-only']);
-  if (!pull.ok) return json(res, 400, { error: 'Aktualizacja nie powiodła się: ' + pull.out });
-  const launcher = process.env.MAKIETA_LAUNCHER === '1';
-  json(res, 200, { ok: true, out: pull.out, restart: launcher });
-  // uruchomione przez „Start Makieta.command” – kod 75 = skrypt sam uruchomi nową wersję
-  if (launcher) setTimeout(() => { engine.z21.disconnect(); process.exit(75); }, 500);
+  if (!pull.ok) {
+    updating = false;
+    return json(res, 400, { error: 'Aktualizacja nie powiodła się: ' + pull.out });
+  }
+  setTimeout(() => shutdown(RESTART_CODE), 500);
+  return json(res, 200, { ok: true, out: pull.out, restart: true, instance: INSTANCE });
 }
 const PHOTO_DIR = path.join(ROOT, 'data', 'photos');
 
@@ -151,7 +167,7 @@ const server = http.createServer(async (req, res) => {
       engine.setLayout(l, { force: true });
       return json(res, 200, { ok: true, rev: engine.layout._rev });
     }
-    if (p === '/api/version') return json(res, 200, { version: VERSION });
+    if (p === '/api/version') return json(res, 200, { version: VERSION, instance: INSTANCE });
     if (p === '/api/update/check') return json(res, 200, await updateCheck());
     if (p === '/api/update' && req.method === 'POST') return updateRun(res);
     if (p === '/api/photo') return handlePhoto(req, res, url);
@@ -176,6 +192,7 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   const port = server.address().port;
+  if (process.connected) process.send({ port });
   console.log(`\n  Makieta HO – sterowanie Z21 (wersja ${VERSION})`);
   console.log(`  Otwórz w przeglądarce:  http://localhost:${port}`);
   for (const list of Object.values(os.networkInterfaces())) {
@@ -184,4 +201,15 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log('');
 });
 
-process.on('SIGINT', () => { engine.z21.disconnect(); setTimeout(() => process.exit(0), 200); });
+function shutdown(code) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  server.close();
+  for (const res of clients) res.end();
+  engine.shutdown();
+  setTimeout(() => process.exit(code), 200);
+}
+
+for (const event of ['SIGINT', 'SIGTERM', 'SIGHUP', 'disconnect']) {
+  process.on(event, () => shutdown(0));
+}
